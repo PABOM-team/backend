@@ -46,6 +46,10 @@ public class User {
     @Column(nullable = false, length = 20)
     private UserRole role;
 
+    // 운영에서 별도로 관리하는 그룹 값을 일반 사용자 저장이 덮어쓰지 않게 한다.
+    @Column(name = "test_cohort", length = 100, insertable = false, updatable = false)
+    private String testCohort;
+
     @Column(name = "last_login_at")
     private Instant lastLoginAt;
 

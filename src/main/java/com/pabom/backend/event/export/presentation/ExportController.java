@@ -1,0 +1,112 @@
+package com.pabom.backend.event.export.presentation;
+
+import static com.pabom.backend.event.export.presentation.ExportOpenApiExamples.*;
+
+import com.pabom.backend.auth.domain.error.AuthErrorCode;
+import com.pabom.backend.config.OpenApiSchemas;
+import com.pabom.backend.config.SwaggerConfig;
+import com.pabom.backend.event.export.application.ExportQuery;
+import com.pabom.backend.event.export.application.ExportService;
+import com.pabom.backend.event.export.application.ExportUserKey;
+import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.global.security.AuthUser;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequiredArgsConstructor
+@Tag(name = "운영 데이터 내보내기")
+public class ExportController {
+
+    private final ExportService service;
+    private final ExportUserKey keys;
+
+    @Operation(summary = "운영 데이터 CSV 다운로드", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION),
+            description = """
+                    ADMIN 전용입니다. KST 기준 조회일을 양 끝 포함 최대 62일까지 지정합니다.
+                    결과가 없으면 UTF-8 BOM과 CSV 헤더를 반환합니다.
+                    metrics는 조회 기간에 연결된 이벤트가 있는 사용자를 임시 대상으로 사용합니다.
+                    M-01은 가입 여부와 무관하게 이미 동일 사용자에 연결된 단일 등록 시작만 계산합니다.
+                    M-02는 SERVER 이벤트의 유효한 duration_ms만 사용하고, M-03 주차는 조회 시작일 기준 임시 집계입니다.
+                    주차가 기간에 완전히 포함되지 않거나 지표를 판단할 근거가 부족하면 해당 값은 비워 둡니다.
+                    """)
+    @ApiResponse(responseCode = "200", description = "CSV 다운로드",
+            headers = @Header(name = HttpHeaders.CONTENT_DISPOSITION,
+                    schema = @Schema(type = "string", example = "attachment; filename=pabom_events_2026-11-01_2026-11-29.csv")),
+            content = @Content(mediaType = "text/csv; charset=UTF-8", schema = @Schema(type = "string"),
+                    examples = {@ExampleObject(name = "events", value = EVENTS), @ExampleObject(name = "metrics", value = METRICS)}))
+    @ApiResponse(responseCode = "400", description = "유형 또는 요청 형식 오류",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                    examples = {@ExampleObject(name = "EXPORT_TYPE_INVALID", value = INVALID_TYPE),
+                            @ExampleObject(name = "VALIDATION_FAILED", value = INVALID)}))
+    @ApiResponse(responseCode = "401", description = "인증 필요",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                    examples = @ExampleObject(value = AUTH_REQUIRED)))
+    @ApiResponse(responseCode = "403", description = "관리자 권한 필요",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                    examples = @ExampleObject(value = FORBIDDEN)))
+    @ApiResponse(responseCode = "422", description = "기간 역전 또는 최대 조회 기간 초과",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                    examples = @ExampleObject(value = INVALID_RANGE)))
+    @ApiResponse(responseCode = "500", description = "내보내기 설정 또는 서버 오류",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                    examples = @ExampleObject(value = INTERNAL)))
+    @GetMapping("/api/v1/admin/exports/{type}")
+    public void download(
+            @Parameter(hidden = true) @AuthenticationPrincipal AuthUser user,
+            @Parameter(description = "다운로드 유형", schema = @Schema(allowableValues = {"events", "metrics"}), example = "events")
+            @PathVariable String type,
+            @Parameter(description = "조회 시작일", required = true, schema = @Schema(type = "string", format = "date"), example = "2026-11-01")
+            @RequestParam(required = false) String from,
+            @Parameter(description = "조회 종료일", required = true, schema = @Schema(type = "string", format = "date"), example = "2026-11-29")
+            @RequestParam(required = false) String to,
+            @Parameter(description = "현재 users.test_cohort 값", example = "UT1")
+            @RequestParam(required = false) String cohort,
+            @Parameter(description = "TEAM·DEMO 포함 여부", schema = @Schema(type = "boolean", defaultValue = "false"))
+            @RequestParam(required = false) String includeExcluded,
+            HttpServletResponse response) throws IOException {
+        // CSV를 요청한 클라이언트에도 검증 실패는 공통 JSON 응답으로 보낸다.
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        if (user == null) {
+            throw new BusinessException(AuthErrorCode.AUTH_REQUIRED);
+        }
+        service.requireAdmin(user.userId());
+        ExportQuery query = ExportQuery.parse(type, from, to, cohort, includeExcluded);
+        var userKey = keys.forDownload();
+        response.setContentType("text/csv; charset=UTF-8");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=pabom_%s_%s_%s.csv"
+                .formatted(type, query.from(), query.to()));
+        var writer = new BufferedWriter(new OutputStreamWriter(response.getOutputStream(), StandardCharsets.UTF_8));
+        try {
+            service.write(user.userId(), query, userKey, new CsvWriter(writer));
+            writer.flush();
+        } catch (IOException | RuntimeException exception) {
+            if (!response.isCommitted()) {
+                response.reset();
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            }
+            throw exception;
+        }
+    }
+}

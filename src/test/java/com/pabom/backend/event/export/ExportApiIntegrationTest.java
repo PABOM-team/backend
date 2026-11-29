@@ -1,0 +1,231 @@
+package com.pabom.backend.event.export;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pabom.backend.auth.domain.model.OAuthProvider;
+import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
+import com.pabom.backend.event.domain.entity.LoginEvent;
+import com.pabom.backend.event.domain.type.EventSource;
+import com.pabom.backend.event.domain.type.EventType;
+import com.pabom.backend.event.export.application.ExportService;
+import com.pabom.backend.event.export.presentation.CsvWriter;
+import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
+import com.pabom.backend.user.domain.aggregate.User;
+import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
+import java.io.StringWriter;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:pabom-exports;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+        "spring.jpa.hibernate.ddl-auto=validate",
+        "spring.flyway.enabled=true",
+        "app.exports.hmac-secret=test-only-export-secret-at-least-32-bytes"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class ExportApiIntegrationTest {
+
+    private static final String PATH = "/api/v1/admin/exports/";
+    private static final String START = "2026-11-15T15:00:00Z";
+    private static final String FROM = "2026-11-16";
+    private static final String TO = "2026-11-29";
+
+    @Autowired MockMvc mvc;
+    @Autowired ServiceTokenProvider tokens;
+    @Autowired UserJpaRepository users;
+    @Autowired LoginEventJpaRepository events;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper mapper;
+    @Autowired TransactionTemplate transactions;
+
+    private long admin;
+
+    @BeforeEach
+    void prepare() {
+        events.deleteAll();
+        users.deleteAll();
+        admin = user("admin", null);
+        jdbc.update("UPDATE users SET role = 'ADMIN' WHERE id = ?", admin);
+    }
+
+    @Test
+    void protectsDownloadAndValidatesQueryWithoutReturningCsvOnErrors() throws Exception {
+        mvc.perform(request("events", FROM, TO).accept("text/csv"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+        mvc.perform(request("events", FROM, TO).header("Authorization", token(user("ordinary", "TEAM"))))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+        checked("wrong", FROM, TO).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("EXPORT_TYPE_INVALID"));
+        checked("events", "2026-11-31", TO).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        checked("events", "2026-1-01", TO).andExpect(status().isBadRequest());
+        mvc.perform(get(PATH + "events").param("to", TO).header("Authorization", token(admin)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        mvc.perform(request("events", FROM, TO).param("includeExcluded", "yes").header("Authorization", token(admin)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        checked("events", TO, FROM).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("DATE_RANGE_INVALID"));
+        checked("events", "2026-01-01", "2026-03-03").andExpect(status().isOk());
+        checked("events", "2026-01-01", "2026-03-04").andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("DATE_RANGE_INVALID"));
+    }
+
+    @Test
+    void exportsOrderedKstEventsAndExcludesTeamAndDemoByDefault() throws Exception {
+        long member = user("member-private-id", "UT1");
+        long team = user("team-private-id", "TEAM");
+        long demo = user("demo-private-id", "DEMO");
+        long removed = user("removed-private-id", "UT1");
+        add(EventType.PAGE_VIEWED, member, "2026-11-15T14:59:59.999999Z", "{}");
+        add(EventType.PAGE_VIEWED, member, START, "{\"screen_id\":\"SCR-H01\"}");
+        add(EventType.LOGIN_SUCCEEDED, member, START, "{\"is_new_user\":false}");
+        add(EventType.LEGAL_GUIDE_VIEWED, null, "2026-11-16T00:00:00Z", "{}");
+        add(EventType.PAGE_VIEWED, removed, "2026-11-16T01:00:00Z", "{}");
+        transactions.executeWithoutResult(status -> events.anonymizeByUserId(removed));
+        add(EventType.PAGE_VIEWED, team, "2026-11-17T00:00:00Z", "{}");
+        add(EventType.PAGE_VIEWED, demo, "2026-11-18T00:00:00Z", "{}");
+        add(EventType.PAGE_VIEWED, member, "2026-11-29T14:59:59.999999Z", "{}");
+        add(EventType.PAGE_VIEWED, member, "2026-11-29T15:00:00Z", "{}");
+
+        var response = checked("events", FROM, TO).andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "text/csv; charset=UTF-8"))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=pabom_events_" + FROM + "_" + TO + ".csv"))
+                .andReturn().getResponse();
+        assertThat(response.getContentAsByteArray()).startsWith((byte) 0xef, (byte) 0xbb, (byte) 0xbf);
+        String body = response.getContentAsString();
+        List<String> rows = body.lines().toList();
+        assertThat(rows).hasSize(6);
+        assertThat(rows.get(0)).isEqualTo("\ufeff" + ExportService.EVENTS_HEADER);
+        String key = rows.get(1).split(",")[3];
+        assertThat(key).matches("u_[a-f0-9]{64}");
+        assertThat(rows.get(1)).contains("page_viewed,CLIENT," + key, "\"{\"\"screen_id\"\":\"\"SCR-H01\"\"}\"",
+                "2026-11-16T00:00:00+09:00", "2026-11-16T00:00:01+09:00");
+        assertThat(rows.get(2)).contains("login_succeeded,SERVER," + key);
+        assertThat(rows.get(3)).contains("legal_guide_viewed,CLIENT,,");
+        assertThat(rows.get(4)).contains("page_viewed,CLIENT,,");
+        assertThat(rows.get(5)).contains("2026-11-29T23:59:59.999999+09:00");
+        assertThat(body).doesNotContain("member-private-id", "nickname-fixture", "team-private-id");
+
+        String cohort = csv("events", "UT1", false);
+        assertThat(cohort.lines()).hasSize(4);
+        assertThat(cohort).contains(key);
+        assertThat(csv("events", "TEAM", false).lines()).hasSize(1);
+        assertThat(csv("events", "TEAM", true).lines()).hasSize(2);
+        assertThat(csv("events", null, true).lines()).hasSize(8);
+        assertThat(csv("metrics", "UT1", false)).contains(key);
+    }
+
+    @Test
+    void calculatesObservedMetricsAndLeavesUnresolvedValuesBlank() throws Exception {
+        long user = user("metric-member", "UT1");
+        add(EventType.PET_REGISTRATION_STARTED, user, START, "{}");
+        add(EventType.TODAY_VIEWED, user, "2026-11-15T15:01:00Z", "{\"due_count\":0}");
+        add(EventType.TODAY_VIEWED, user, "2026-11-15T15:03:00Z", "{\"due_count\":1}");
+        add(EventType.TASK_COMPLETED, user, "2026-11-16T00:00:00Z", "{\"duration_ms\":0}");
+        add(EventType.TASK_COMPLETED, user, "2026-11-16T01:00:00Z", "{\"duration_ms\":10000}");
+        add(EventType.RECORD_CREATED_MANUAL, user, "2026-11-17T00:00:00Z", "{\"duration_ms\":10001}");
+        add(EventType.RECORD_CREATED_MANUAL, user, "2026-11-23T00:00:00Z", "{\"duration_ms\":20000}");
+        add(EventType.RECORD_CREATED_MANUAL, user, "2026-11-23T01:00:00Z", "{}");
+        add(EventType.TASK_COMPLETED, user, "2026-11-24T00:00:00Z", "{\"duration_ms\":\"5\"}");
+        add(EventType.TASK_COMPLETED, user, "2026-11-24T01:00:00Z", "{\"duration_ms\":-10}");
+        add(EventType.HISTORY_VIEWED, user, "2026-11-24T01:00:00Z", "{}");
+        add(EventType.HISTORY_VIEWED, user, "2026-11-24T01:00:01Z", "{}");
+        add(EventType.RECORD_DETAIL_OPENED, user, "2026-11-24T01:00:02Z", "{}");
+
+        long ambiguous = user("ambiguous-member", "UT2");
+        add(EventType.PET_REGISTRATION_STARTED, ambiguous, START, "{}");
+        add(EventType.PET_REGISTRATION_STARTED, ambiguous, "2026-11-15T15:00:01Z", "{}");
+        add(EventType.TODAY_VIEWED, ambiguous, "2026-11-15T15:00:02Z", "{\"due_count\":1}");
+        add(EventType.TASK_CHECK_OPENED, ambiguous, "2026-11-16T00:00:00Z", "{}");
+        add(EventType.TASK_COMPLETED, ambiguous, "2026-11-16T00:00:01Z", "{}");
+
+        long other = user("anonymous-start-member", "UT3");
+        add(EventType.PET_REGISTRATION_STARTED, null, START, "{}");
+        add(EventType.TODAY_VIEWED, other, "2026-11-15T15:00:02Z", "{\"due_count\":1}");
+        add(EventType.TASK_COMPLETED, other, "2026-11-16T00:00:01Z", "{\"duration_ms\":0}");
+
+        assertThat(csv("metrics", "UT1", false)).contains(",UT1,180,true,10000.5,4,0.5,2,2,,2");
+        assertThat(csv("metrics", "UT2", false)).contains(",UT2,,,,0,,1,0,,0");
+        assertThat(csv("metrics", "UT3", false)).contains(",UT3,,,0,1,1,1,0,,0");
+        assertThat(checked("metrics", FROM, "2026-11-18").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).contains(",UT1,180,true,10000,3,0.666667,,,,0");
+    }
+
+    @Test
+    void returnsHeaderOnlyAndDocumentsCsvAndErrors() throws Exception {
+        assertThat(csv("metrics", null, false)).isEqualTo("\ufeff" + ExportService.METRICS_HEADER + "\r\n");
+        assertThat(csv("events", null, false)).isEqualTo("\ufeff" + ExportService.EVENTS_HEADER + "\r\n");
+        String operation = "$.paths['/api/v1/admin/exports/{type}'].get";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(operation + ".security[0].Authorization").isArray())
+                .andExpect(jsonPath(operation + ".responses['200'].headers['Content-Disposition']").exists())
+                .andExpect(jsonPath(operation + ".responses['200'].content['text/csv; charset=UTF-8'].examples.events.value").exists())
+                .andExpect(jsonPath(operation + ".responses['200'].content['text/csv; charset=UTF-8'].examples.metrics.value").exists())
+                .andExpect(jsonPath(operation + ".responses['400'].content['application/json'].examples.EXPORT_TYPE_INVALID.value.error.code")
+                        .value("EXPORT_TYPE_INVALID"))
+                .andExpect(jsonPath(operation + ".responses['422']").exists());
+    }
+
+    @Test
+    void escapesCsvAndSpreadsheetFormulas() {
+        var buffer = new StringWriter();
+        new CsvWriter(buffer).row("a,b", "a\"b", "a\nb", "  =1+1", "\tordinary", null);
+        assertThat(buffer.toString()).isEqualTo("\"a,b\",\"a\"\"b\",\"a\nb\",'  =1+1,'\tordinary,\r\n");
+    }
+
+    private long user(String providerId, String cohort) {
+        long id = users.saveAndFlush(User.pending(OAuthProvider.GOOGLE, providerId,
+                "nickname-fixture", Instant.now())).getId();
+        jdbc.update("UPDATE users SET test_cohort = ? WHERE id = ?", cohort, id);
+        return id;
+    }
+
+    private void add(EventType type, Long userId, String time, String props) throws Exception {
+        Instant at = Instant.parse(time);
+        var json = mapper.readTree(props);
+        LoginEvent event = type.source() == EventSource.CLIENT
+                ? LoginEvent.client(type, UUID.randomUUID(), userId, at, at.plusSeconds(1),
+                        UUID.randomUUID(), UUID.randomUUID(), "SCR-H01", null, json)
+                : LoginEvent.server(type, userId, at, at.plusSeconds(1), json);
+        events.saveAndFlush(event);
+    }
+
+    private String csv(String type, String cohort, boolean includeExcluded) throws Exception {
+        var request = request(type, FROM, TO).param("includeExcluded", Boolean.toString(includeExcluded));
+        if (cohort != null) {
+            request.param("cohort", cohort);
+        }
+        return mvc.perform(request.header("Authorization", token(admin))).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    private ResultActions checked(String type, String from, String to) throws Exception {
+        return mvc.perform(request(type, from, to).header("Authorization", token(admin)));
+    }
+
+    private MockHttpServletRequestBuilder request(String type, String from, String to) {
+        return get(PATH + type).param("from", from).param("to", to);
+    }
+
+    private String token(long userId) {
+        return "Bearer " + tokens.issueAccessToken(userId, Instant.now()).value();
+    }
+}
