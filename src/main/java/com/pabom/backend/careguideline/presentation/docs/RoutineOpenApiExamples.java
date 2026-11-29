@@ -18,6 +18,12 @@ public final class RoutineOpenApiExamples {
     public static final String COMPLETE_REQUEST = """
             {"clientRequestId":"c67c4e3d-fd4e-49bd-83f5-3c7d7b64c981","occurredAt":"2026-11-02T12:00:00+09:00","timePrecision":"EXACT","outcome":"EATING_TRACE_FOUND","valueNum":null,"detail":null,"memo":"인공 사료에서 먹은 흔적을 확인했어요."}
             """;
+    public static final String COMPLETE_REQUEST_WITH_DURATION = """
+            {"clientRequestId":"c67c4e3d-fd4e-49bd-83f5-3c7d7b64c981","occurredAt":"2026-11-02T12:00:00+09:00","timePrecision":"EXACT","outcome":"EATING_TRACE_FOUND","valueNum":null,"detail":null,"memo":"인공 사료에서 먹은 흔적을 확인했어요.","durationMs":7000}
+            """;
+    public static final String INVALID_DURATION = """
+            {"resultType":"FAIL","success":null,"error":{"code":"VALIDATION_FAILED","message":"요청값이 누락되었거나 올바르지 않습니다.","details":null},"meta":{"timestamp":"2026-11-02T03:00:00","path":"/api/v1/routines/10/complete"}}
+            """;
     public static final String COMPLETE_SUCCESS = """
             {"resultType":"SUCCESS","success":{"data":{"record":{"id":902,"recordType":"DONE","itemCode":"FEED","occurredAt":"2026-11-02T12:00:00+09:00","timePrecision":"EXACT","outcome":"EATING_TRACE_FOUND","valueNum":null,"unit":null,"reasonCode":null,"memo":"인공 사료에서 먹은 흔적을 확인했어요."},"routine":{"id":10,"lastDoneOn":"2026-11-02","nextDueOn":"2026-11-04"},"todayStatus":"DONE"}},"error":null,"meta":{"timestamp":"2026-11-02T03:00:00","path":"/api/v1/routines/10/complete"}}
             """;

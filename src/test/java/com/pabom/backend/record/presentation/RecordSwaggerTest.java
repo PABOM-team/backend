@@ -13,6 +13,22 @@ import org.springframework.test.web.servlet.MockMvc;
 @SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test")
 class RecordSwaggerTest {
     @Autowired MockMvc mvc;
+    @Test
+    void documentsExistingUxDurationContract() throws Exception {
+        String schema = "$.components.schemas.CreateRecordRequest";
+        String property = schema + ".properties.uxDurationMs";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(schema + ".properties.durationMs").doesNotExist())
+                .andExpect(jsonPath(schema + ".required").value(not(hasItem("uxDurationMs"))))
+                .andExpect(jsonPath(property + ".type").value(hasItems("integer", "null")))
+                .andExpect(jsonPath(property + ".format").value("int32"))
+                .andExpect(jsonPath(property + ".minimum").value(0))
+                .andExpect(jsonPath(property + ".maximum").value(600000))
+                .andExpect(jsonPath(property + ".description").value(containsString("FE와 합의")))
+                .andExpect(jsonPath("$.paths['/api/v1/records'].post.requestBody.content['application/json']"
+                        + ".examples['직접 기록 추가'].value.uxDurationMs").value(3500));
+    }
+
     @Test void documentsAllOperationsSchemasSecurityAndExamples() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
           .andExpect(jsonPath("$.paths['/api/v1/records'].get.responses['200']").exists())

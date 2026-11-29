@@ -63,6 +63,7 @@ public class RecordService {
     @Transactional
     public RecordMutationResponse create(Long userId, CreateRecordRequest request) {
         Pet pet = ownedPetForUpdate(userId, request.petId());
+        // uxDurationMs를 포함한 기존 요청 해시로 재시도를 판별하고, 기존 기록을 반환할 때 이벤트를 추가하지 않는다.
         String hash = requestHash(request);
         Optional<CareRecord> replay = records.findByUserIdAndClientRequestId(userId, request.clientRequestId().toString());
         if (replay.isPresent()) {
@@ -87,9 +88,14 @@ public class RecordService {
                 occurredAt, precision, request.outcome(), request.valueNum(), json(request.detail()),
                 clean(request.memo()), request.photoFileId(), now));
         RoutineUpdatedResponse routineUpdated = recalculate(userId, routine, now);
-        serverEvents.record(EventType.RECORD_CREATED_MANUAL, userId, now,
-                Map.of("item_code", item.getCode(), "backdated",
-                        dueDates.toServiceDate(occurredAt).isBefore(dueDates.toServiceDate(now))));
+        Map<String, Object> props = new HashMap<>();
+        props.put("item_code", item.getCode());
+        props.put("backdated", dueDates.toServiceDate(occurredAt).isBefore(dueDates.toServiceDate(now)));
+        // 측정값 생략과 실제 0ms를 구분하고, 업무 저장 성공 후 같은 트랜잭션에서만 이벤트를 남긴다.
+        if (request.uxDurationMs() != null) {
+            props.put("duration_ms", request.uxDurationMs());
+        }
+        serverEvents.record(EventType.RECORD_CREATED_MANUAL, userId, now, props);
         return new RecordMutationResponse(toRecord(saved), routineUpdated);
     }
 

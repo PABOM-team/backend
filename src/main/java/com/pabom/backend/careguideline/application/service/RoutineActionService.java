@@ -56,6 +56,7 @@ public class RoutineActionService {
 
     @Transactional
     public RoutineActionResult complete(Long userId, Long routineId, CompleteRoutineRequest request) {
+        // 쓰기 전용 durationMs는 기존 요청 해시에서 제외하고, 재시도는 기존 결과를 반환해 이벤트를 추가하지 않는다.
         String hash = hash("COMPLETE", routineId, request);
         CareRecord replay = replay(userId, request.clientRequestId().toString(), hash);
         if (replay != null) return actionResult(replay, requireRoutine(routineId), statusOf(replay));
@@ -86,6 +87,10 @@ public class RoutineActionService {
         props.put("has_value", request.valueNum() != null || request.detail() != null && !request.detail().isNull());
         if (request.outcome() != null) {
             props.put("outcome", request.outcome().name());
+        }
+        // 측정값 생략과 실제 0ms를 구분하고, 업무 저장 성공 후 같은 트랜잭션에서만 이벤트를 남긴다.
+        if (request.durationMs() != null) {
+            props.put("duration_ms", request.durationMs());
         }
         serverEvents.record(EventType.TASK_COMPLETED, userId, now, props);
         return actionResult(saved, context.routine(), statusOf(saved));
