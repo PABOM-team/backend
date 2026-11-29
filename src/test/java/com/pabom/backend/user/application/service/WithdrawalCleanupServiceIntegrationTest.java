@@ -12,6 +12,7 @@ import com.pabom.backend.auth.application.port.ServiceTokenPort.IssuedRefreshTok
 import com.pabom.backend.auth.domain.model.OAuthProvider;
 import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
 import com.pabom.backend.event.domain.entity.LoginEvent;
+import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.file.domain.entity.File;
@@ -85,6 +86,8 @@ class WithdrawalCleanupServiceIntegrationTest {
                 null, null, null, Certainty.UNKNOWN, Sex.UNKNOWN,
                 Certainty.UNKNOWN, file.getId(), now));
         events.saveAndFlush(LoginEvent.succeeded(userId, false, now));
+        events.saveAndFlush(LoginEvent.client(EventType.PAGE_VIEWED, UUID.randomUUID(), userId, now, now,
+                UUID.randomUUID(), UUID.randomUUID(), "SCR-H01", "1.0.0", null));
         IssuedRefreshToken issued = tokens.issueRefreshToken(userId, now);
         refreshTokens.saveAndFlush(new RefreshToken(
                 issued.hash(), userId, issued.familyId(), issued.issuedAt(), issued.expiresAt()));
@@ -110,8 +113,8 @@ class WithdrawalCleanupServiceIntegrationTest {
         assertThat(files.findAllByOwnerId(userId)).isEmpty();
         assertThat(agreements.findAllByUserIdOrderByAgreedAtDesc(userId)).isEmpty();
         assertThat(refreshTokens.findAll()).isEmpty();
-        assertThat(events.findAll()).singleElement()
-                .extracting(LoginEvent::getUserId).isNull();
+        assertThat(events.findAll()).hasSize(2)
+                .allSatisfy(event -> assertThat(event.getUserId()).isNull());
         assertThat(users.findById(userId)).isPresent();
         verify(storage, org.mockito.Mockito.atLeastOnce()).delete(file.getStorageKey());
     }

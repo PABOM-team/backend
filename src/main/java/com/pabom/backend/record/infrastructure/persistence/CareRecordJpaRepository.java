@@ -1,6 +1,7 @@
 package com.pabom.backend.record.infrastructure.persistence;
 
 import com.pabom.backend.record.domain.entity.CareRecord;
+import jakarta.persistence.LockModeType;
 import java.util.*;
 import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
@@ -11,6 +12,13 @@ import com.pabom.backend.record.domain.type.RecordType;
 public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>, JpaSpecificationExecutor<CareRecord> {
     Optional<CareRecord> findByUserIdAndClientRequestId(Long userId, String clientRequestId);
     Optional<CareRecord> findByIdAndUserId(Long id, Long userId);
+
+    @Query("select r.petId from CareRecord r where r.id = :id and r.userId = :userId")
+    Optional<Long> findPetIdByIdAndUserId(@Param("id") Long id, @Param("userId") Long userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from CareRecord r where r.id = :id and r.userId = :userId")
+    Optional<CareRecord> findOwnedForUpdate(@Param("id") Long id, @Param("userId") Long userId);
 
     Optional<CareRecord> findFirstByUserIdAndPetIdAndCareItemIdAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(
             Long userId, Long petId, Long careItemId);

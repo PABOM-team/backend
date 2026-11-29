@@ -15,6 +15,7 @@ import com.pabom.backend.careguideline.domain.error.CareGuidelineQueryErrorCode;
 import com.pabom.backend.careguideline.infrastructure.persistence.CareGuidelineVersionJpaRepository;
 import com.pabom.backend.careguideline.infrastructure.persistence.CareStandardJpaRepository;
 import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.pet.application.command.CreatePetCommand;
 import com.pabom.backend.pet.application.command.PatchValue;
 import com.pabom.backend.pet.application.command.UpdatePetCommand;
@@ -93,6 +94,7 @@ class CareGuidelinePr2IntegrationTest {
     @Autowired TodayQueryService todayQueryService;
     @Autowired RoutineCommandService routineCommandService;
     @Autowired CareRecordJpaRepository records;
+    @Autowired LoginEventJpaRepository events;
     @Autowired RecordService recordService;
     @Autowired RoutineActionService routineActionService;
 
@@ -609,6 +611,9 @@ class CareGuidelinePr2IntegrationTest {
         enable.setIsEnabled(true);
         var insect = routineCommandService.update(owner.getId(), byCode.get("FEED_INSECT").getId(), enable);
         assertThat(insect.routine().nextDueAt()).isEqualTo(OffsetDateTime.parse("2026-11-08T12:00:00+09:00"));
+        routineCommandService.update(owner.getId(), byCode.get("FEED_INSECT").getId(), enable);
+        assertThat(events.findAll().stream().filter(event -> owner.getId().equals(event.getUserId())
+                && event.getEventCode().equals("EV-07"))).hasSize(2);
     }
 
     @Test

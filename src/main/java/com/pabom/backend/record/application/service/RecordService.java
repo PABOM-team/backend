@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.careguideline.application.service.RoutineDueDateCalculator;
+import com.pabom.backend.event.application.service.ServerEventRecorder;
+import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.error.FileErrorCode;
@@ -34,7 +36,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.*;
 import org.springframework.data.jpa.domain.Specification;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -54,7 +55,7 @@ public class RecordService {
     private final FileJpaRepository files;
     private final FileStoragePort storage;
     private final ObjectMapper objectMapper;
-    private final JdbcTemplate jdbc;
+    private final ServerEventRecorder serverEvents;
     private final Clock clock;
     private final RoutineDueDateCalculator dueDates;
     private final FeedingOutcomePolicy feedingOutcomes;
@@ -86,14 +87,16 @@ public class RecordService {
                 occurredAt, precision, request.outcome(), request.valueNum(), json(request.detail()),
                 clean(request.memo()), request.photoFileId(), now));
         RoutineUpdatedResponse routineUpdated = recalculate(userId, routine, now);
-        event("EV-12", "record_created_manual", userId, now);
+        serverEvents.record(EventType.RECORD_CREATED_MANUAL, userId, now,
+                Map.of("item_code", item.getCode(), "backdated",
+                        dueDates.toServiceDate(occurredAt).isBefore(dueDates.toServiceDate(now))));
         return new RecordMutationResponse(toRecord(saved), routineUpdated);
     }
 
     @Transactional(readOnly = true)
     public RecordDetailResponse get(Long userId, Long recordId) {
         CareRecord record = ownedRecord(userId, recordId);
-        requireActiveParent(userId, record, false);
+        if (pets.findOwnedById(record.getPetId(), userId).isEmpty()) throw error(RecordErrorCode.RECORD_NOT_FOUND);
         Instant now = clock.instant();
         if (record.getDeletedAt() != null && record.getDeletedAt().plus(RESTORE_WINDOW).isBefore(now))
             throw error(RecordErrorCode.RECORD_NOT_FOUND);
@@ -105,8 +108,7 @@ public class RecordService {
     @Transactional
     public RecordMutationResponse update(Long userId, Long recordId, UpdateRecordRequest request) {
         if (request.hasNotEditableFields()) throw error(RecordErrorCode.FIELD_NOT_EDITABLE);
-        CareRecord record = ownedRecord(userId, recordId);
-        requireActiveParent(userId, record, true);
+        CareRecord record = ownedRecordForUpdate(userId, recordId);
         if (record.getDeletedAt() != null) throw error(RecordErrorCode.RECORD_DELETED);
         if (record.getRevisionNo() != request.getRevisionNo()) throw error(RecordErrorCode.RECORD_CONFLICT);
         CareItem item = items.findById(record.getCareItemId()).orElseThrow(() -> error(RecordErrorCode.CARE_ITEM_INVALID));
@@ -140,14 +142,13 @@ public class RecordService {
                 json(objectMapper.valueToTree(changed)), json(before), json(after), now));
         Routine routine = record.getRoutineId() == null ? null : routines.findById(record.getRoutineId()).orElse(null);
         RoutineUpdatedResponse routineUpdated = recalculate(userId, routine, now);
-        event("EV-15", "record_changed", userId, now);
+        serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "edit"));
         return new RecordMutationResponse(toRecord(record), routineUpdated);
     }
 
     @Transactional
     public DeleteRecordResponse delete(Long userId, Long recordId) {
-        CareRecord record = ownedRecord(userId, recordId);
-        requireActiveParent(userId, record, true);
+        CareRecord record = ownedRecordForUpdate(userId, recordId);
         Routine routine = record.getRoutineId() == null ? null : routines.findById(record.getRoutineId()).orElse(null);
         if (record.getDeletedAt() != null) {
             return new DeleteRecordResponse(record.getId(), atKst(record.getDeletedAt()),
@@ -158,14 +159,13 @@ public class RecordService {
         revisions.save(CareRecordRevision.of(record.getId(), RevisionChangeType.DELETE, "[\"deletedAt\"]",
                 json(before), json(after), now));
         RoutineUpdatedResponse updated = recalculate(userId, routine, now);
-        event("EV-15", "record_changed", userId, now);
+        serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "delete"));
         return new DeleteRecordResponse(record.getId(), atKst(now), atKst(now.plus(RESTORE_WINDOW)), updated);
     }
 
     @Transactional
     public RecordMutationResponse restore(Long userId, Long recordId) {
-        CareRecord record = ownedRecord(userId, recordId);
-        requireActiveParent(userId, record, true);
+        CareRecord record = ownedRecordForUpdate(userId, recordId);
         if (record.getDeletedAt() == null) throw error(RecordErrorCode.RECORD_NOT_DELETED);
         Instant now = clock.instant();
         if (record.getDeletedAt().plus(RESTORE_WINDOW).isBefore(now)) throw error(RecordErrorCode.RESTORE_WINDOW_EXPIRED);
@@ -186,7 +186,7 @@ public class RecordService {
                 json(before), json(after), now));
         Routine routine = record.getRoutineId() == null ? null : routines.findById(record.getRoutineId()).orElse(null);
         RoutineUpdatedResponse updated = recalculate(userId, routine, now);
-        event("EV-15", "record_changed", userId, now);
+        serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "restore"));
         return new RecordMutationResponse(toRecord(record), updated);
     }
 
@@ -247,11 +247,13 @@ public class RecordService {
         return pets.findActiveOwnedByIdForUpdate(petId, userId)
                 .orElseThrow(() -> error(PetErrorCode.PET_NOT_FOUND));
     }
-    private void requireActiveParent(Long userId, CareRecord record, boolean lock) {
-        Optional<Pet> parent = lock
-                ? pets.findActiveOwnedByIdForUpdate(record.getPetId(), userId)
-                : pets.findOwnedById(record.getPetId(), userId);
-        if (parent.isEmpty()) throw error(RecordErrorCode.RECORD_NOT_FOUND);
+    private CareRecord ownedRecordForUpdate(Long userId, Long recordId) {
+        Long petId = records.findPetIdByIdAndUserId(recordId, userId)
+                .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
+        if (pets.findActiveOwnedByIdForUpdate(petId, userId).isEmpty()) throw error(RecordErrorCode.RECORD_NOT_FOUND);
+        // 잠금 뒤 최신 정정 번호와 삭제 상태를 확인해 동시 재시도를 중복 기록하지 않는다.
+        return records.findOwnedForUpdate(recordId, userId)
+                .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
     }
     private CareRecord ownedRecord(Long userId, Long recordId) {
         return records.findByIdAndUserId(recordId, userId).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
@@ -321,10 +323,6 @@ public class RecordService {
     }
     private RoutineUpdatedResponse currentRoutine(Routine routine) {
         return routine == null ? null : new RoutineUpdatedResponse(routine.getId(), atKst(routine.getNextDueAt()));
-    }
-    private void event(String code, String name, Long userId, Instant now) {
-        jdbc.update("insert into events(event_code,event_name,user_id,is_new_user,occurred_at) values (?,?,?,?,?)",
-                code, name, userId, false, java.sql.Timestamp.from(now));
     }
 
     private RecordResponse toRecord(CareRecord record) {

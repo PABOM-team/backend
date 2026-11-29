@@ -3,6 +3,7 @@ package com.pabom.backend.pet.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
 import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.type.FilePurpose;
@@ -61,10 +62,13 @@ class PetServiceIntegrationTest {
     private Species leopard;
     private List<Morph> crestedMorphs;
 
+    @Autowired private LoginEventJpaRepository events;
+
     @BeforeEach
     void setUp() {
         petRepository.deleteAll();
         fileRepository.deleteAll();
+        events.deleteAll();
         userRepository.deleteAll();
         owner = userRepository.save(User.pending(
                 OAuthProvider.GOOGLE, "pet-owner", "소유자", Instant.parse("2026-01-01T00:00:00Z")));
@@ -141,6 +145,8 @@ class PetServiceIntegrationTest {
         PetResult replay = commandService.create(owner.getId(), command);
 
         assertThat(replay.id()).isEqualTo(first.id());
+        assertThat(events.findAll()).singleElement()
+                .satisfies(event -> assertThat(event.getEventCode()).isEqualTo("EV-05"));
         assertThat(petRepository.count()).isEqualTo(1);
     }
 

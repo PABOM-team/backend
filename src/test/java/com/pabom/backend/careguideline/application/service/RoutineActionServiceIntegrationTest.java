@@ -101,6 +101,8 @@ class RoutineActionServiceIntegrationTest {
         assertThat(stored.getPostponedAt()).isNull();
         assertThat(todayTask().originalDueDate()).isNull();
         assertThat(records.count()).isEqualTo(1);
+        assertThat(loginEvents.findAll()).extracting(event -> event.getEventCode())
+                .containsExactlyInAnyOrder("EV-10", "EV-11");
     }
 
     @Test

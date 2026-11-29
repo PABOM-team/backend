@@ -71,7 +71,7 @@ class RecordServiceIntegrationTest {
         assertThat(weight.record().occurredAt().toLocalTime()).isEqualTo(LocalTime.NOON);
         service.create(owner.getId(),request(UUID.randomUUID(),"SHED",null,null,mapper.readTree("{\"stage\":\"FINISHED\",\"observedDirectly\":true}"),null,TimePrecision.EXACT));
         service.create(owner.getId(),request(UUID.randomUUID(),"MEMO",null,null,null,"상태 양호",TimePrecision.EXACT));
-        assertThat(records.count()).isEqualTo(4); assertThat(events.findAll()).extracting(e->e.getEventCode()).containsOnly("EV-12");
+        assertThat(records.count()).isEqualTo(4); assertThat(events.findAll()).hasSize(4).extracting(e -> e.getEventCode()).containsOnly("EV-12");
     }
 
     @Test void validatesItemSpecificValuesTimesContactsAndOwnership() {
@@ -106,6 +106,7 @@ class RecordServiceIntegrationTest {
         RecordMutationResponse restored=service.restore(owner.getId(),first.record().id()); assertThat(restored.record().deletedAt()).isNull();
         assertThat(service.get(owner.getId(),first.record().id()).revisions()).extracting(RevisionResponse::changeType).containsExactly(RevisionChangeType.EDIT,RevisionChangeType.DELETE,RevisionChangeType.RESTORE);
         assertError(() -> service.restore(owner.getId(),first.record().id()),RecordErrorCode.RECORD_NOT_DELETED);
+        assertThat(events.findAll().stream().filter(event -> event.getEventCode().equals("EV-15"))).hasSize(3);
     }
 
     @Test void linksExistingRoutineRecalculatesDueDateAndReturnsPhotoUrl() {

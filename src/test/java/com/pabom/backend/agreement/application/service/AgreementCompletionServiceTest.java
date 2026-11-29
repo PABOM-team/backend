@@ -3,6 +3,7 @@ package com.pabom.backend.agreement.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand;
 import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand.Agreement;
 import com.pabom.backend.agreement.application.result.AgreementCompletionResult;
@@ -44,9 +45,12 @@ class AgreementCompletionServiceTest {
     private User pendingUser;
     private String signupToken;
 
+    @Autowired private LoginEventJpaRepository events;
+
     @BeforeEach
     void setUp() {
         agreementRepository.deleteAll();
+        events.deleteAll();
         userRepository.deleteAll();
         pendingUser = userRepository.save(User.pending(
                 OAuthProvider.GOOGLE,
@@ -72,6 +76,10 @@ class AgreementCompletionServiceTest {
         assertThat(userRepository.findById(pendingUser.getId()).orElseThrow().getStatus())
                 .isEqualTo(UserStatus.ACTIVE);
         assertThat(agreementRepository.findAll()).hasSize(4);
+        assertThat(events.findAll()).singleElement().satisfies(event -> {
+            assertThat(event.getEventCode()).isEqualTo("EV-03");
+            assertThat(event.getUserId()).isEqualTo(result.userId());
+        });
     }
 
     @Test

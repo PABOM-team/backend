@@ -1,0 +1,46 @@
+package com.pabom.backend.event;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+class EventMigrationTest {
+
+    @Test
+    void backfillsExistingLoginAndRecordEventsBeforeApplyingUniqueConstraint() throws Exception {
+        var dataSource = new DriverManagerDataSource(
+                "jdbc:h2:mem:usage-event-upgrade;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        Flyway.configure().dataSource(dataSource).target("20261121000200").load().migrate();
+        var jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("""
+                INSERT INTO events (event_code, event_name, is_new_user, occurred_at)
+                VALUES ('EV-02', 'login_succeeded', TRUE, '2026-11-29 08:30:00.123456'),
+                       ('EV-02', 'login_succeeded', FALSE, '2026-11-29 08:30:00.123456'),
+                       ('EV-12', 'record_created_manual', FALSE, '2026-11-29 08:31:00.123456')
+                """);
+
+        Flyway.configure().dataSource(dataSource).load().migrate();
+
+        var rows = jdbc.queryForList("SELECT * FROM events ORDER BY id");
+        assertThat(rows).hasSize(3).allSatisfy(row -> {
+            assertThat(row).containsEntry("source", "SERVER")
+                    .containsEntry("device_id", null)
+                    .containsEntry("session_id", null);
+            assertThat(row.get("received_at")).isEqualTo(row.get("occurred_at"));
+        });
+        assertThat(rows.stream().map(row -> row.get("event_uid"))).doesNotContainNull().doesNotHaveDuplicates();
+        var mapper = new ObjectMapper();
+        assertThat(mapper.readTree((byte[]) rows.get(0).get("props_json")).path("is_new_user").booleanValue()).isTrue();
+        assertThat(mapper.readTree((byte[]) rows.get(1).get("props_json")).path("is_new_user").isBoolean()).isTrue();
+        assertThat(mapper.readTree((byte[]) rows.get(1).get("props_json")).path("is_new_user").booleanValue()).isFalse();
+        assertThat(rows.get(2)).containsEntry("props_json", null);
+        assertThatThrownBy(() -> jdbc.update("UPDATE events SET event_uid = ? WHERE id = ?",
+                rows.get(0).get("event_uid"), rows.get(1).get("id"))).isInstanceOf(DuplicateKeyException.class);
+    }
+}

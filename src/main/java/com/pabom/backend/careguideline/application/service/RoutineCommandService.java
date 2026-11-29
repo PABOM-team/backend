@@ -11,6 +11,8 @@ import com.pabom.backend.careguideline.infrastructure.persistence.CareGuidelineV
 import com.pabom.backend.careguideline.infrastructure.persistence.CareItemCodeMappingJpaRepository;
 import com.pabom.backend.careguideline.infrastructure.persistence.CareStandardJpaRepository;
 import com.pabom.backend.careguideline.presentation.request.UpdateRoutineRequest;
+import com.pabom.backend.event.application.service.ServerEventRecorder;
+import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.pet.domain.repository.PetRepository;
@@ -29,6 +31,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -47,6 +52,7 @@ public class RoutineCommandService {
     private final ApplicableCareGuidelineService applicableGuidelines;
     private final RoutineDueDateCalculator dueDates;
     private final Clock clock;
+    private final ServerEventRecorder serverEvents;
 
     @Transactional
     public RoutineMutationResult update(Long userId, Long routineId, UpdateRoutineRequest request) {
@@ -117,6 +123,7 @@ public class RoutineCommandService {
                 request.has("reasonNote") ? normalize(request.getReasonNote()) : routine.getModificationReasonNote(), now);
         if (request.has("foodName")) routine.updateFoodName(normalize(request.getFoodName()));
         routines.save(routine);
+        recordModification(userId, context, previous, now);
         return new RoutineMutationResult(details(context, routine, standardForRoutine(context, routine)), previous);
     }
 
@@ -145,15 +152,34 @@ public class RoutineCommandService {
         routine.resetToGuideline(standard.getDefaultCycleDays(), standard.isDefaultEnabled(),
                 version.getId(), startDate, nextDueAt, now);
         routines.save(routine);
+        recordModification(userId, context, previous, now);
         return new RoutineMutationResult(details(context, routine, standard), previous);
     }
 
+    private void recordModification(Long userId, Context context, RoutineMutationResult.Previous previous,
+                                    Instant now) {
+        Routine routine = context.routine();
+        if (Objects.equals(previous.intervalDays(), routine.getIntervalDays())
+                && previous.isEnabled() == routine.isActive()) {
+            return;
+        }
+        Map<String, Object> props = new HashMap<>();
+        props.put("item_code", context.code());
+        if (routine.getModificationReason() != null) {
+            props.put("reason_code", routine.getModificationReason().name());
+        }
+        serverEvents.record(EventType.ROUTINE_MODIFIED, userId, now, props);
+    }
+
     private Context ownedContext(Long userId, Long routineId) {
-        Routine routine = routines.findById(routineId)
+        Long petId = routines.findPetIdById(routineId)
                 .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
-        Pet pet = pets.findActiveByIdAndUserIdForUpdate(routine.getPetId(), userId)
+        Pet pet = pets.findActiveByIdAndUserIdForUpdate(petId, userId)
                 .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
         if (pet.getStatus() != PetStatus.ACTIVE) throw new BusinessException(RecordErrorCode.PET_NOT_ACTIVE);
+        // 개체 잠금 이후 최신 루틴을 읽어 재전송을 실제 주기 변경으로 집계하지 않는다.
+        Routine routine = routines.findByIdForUpdate(routineId)
+                .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
         CareItemCodeMapping mapping = mappings.findByLegacyCareItemId(routine.getCareItemId()).orElse(null);
         Long canonicalItemId = mapping != null && mapping.getGuidelineCareItemId() != null
                 ? mapping.getGuidelineCareItemId() : routine.getCareItemId();
