@@ -13,6 +13,8 @@ spring:
     open-in-view: false
 
 app:
+  exports:
+    hmac-secret: ${EXPORT_HMAC_SECRET:}
   auth:
     allowed-origins: ${AUTH_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://localhost:8080}
     refresh-cookie-secure: ${REFRESH_COOKIE_SECURE:false}
