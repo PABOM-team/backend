@@ -2,9 +2,15 @@ package com.pabom.backend.record.application.service;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.BDDMockito.given;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
+import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
 import com.pabom.backend.careguideline.application.result.*;
 import com.pabom.backend.careguideline.application.service.*;
 import com.pabom.backend.careguideline.presentation.request.CompleteRoutineRequest;
@@ -31,14 +37,21 @@ import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import jakarta.persistence.EntityManager;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:pabom-record-test;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE","spring.jpa.hibernate.ddl-auto=validate","spring.flyway.enabled=true"})
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 class RecordServiceIntegrationTest {
     @Autowired RecordService service; @Autowired CareRecordJpaRepository records;
@@ -47,6 +60,9 @@ class RecordServiceIntegrationTest {
     @Autowired UserJpaRepository users; @Autowired LoginEventJpaRepository events;
     @Autowired ObjectMapper mapper; @Autowired JdbcTemplate jdbc; @Autowired Clock clock;
     @Autowired EntityManager entityManager;
+    @Autowired MockMvc mvc;
+    @Autowired ServiceTokenProvider tokens;
+    @Autowired TransactionTemplate transactions;
     @Autowired PetCommandService petCommands;
     @Autowired RoutineActionService routineActions; @Autowired TodayQueryService todayService;
     @MockitoBean FileStoragePort storage;
@@ -60,6 +76,137 @@ class RecordServiceIntegrationTest {
         jdbc.update("update care_items set min_value=null,max_value=null where code='WEIGHT'");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void writesFirstDurationAndReplaysWithoutOverwriting(boolean complete) throws Exception {
+        String path = durationPath(complete);
+        String field = durationField(complete);
+        ObjectNode body = durationBody(complete, 1).put(field, 7000);
+        sendDuration(path, body).andExpect(status().is(complete ? 200 : 201));
+        sendDuration(path, body).andExpect(status().is(complete ? 200 : 201));
+        body.put(field, 9999);
+        if (complete) {
+            sendDuration(path, body).andExpect(status().isOk());
+        } else {
+            sendDuration(path, body).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error.code").value("CLIENT_REQUEST_ID_REUSED"));
+        }
+        assertThat(records.count()).isEqualTo(1);
+        assertThat(durationProps(complete)).singleElement().satisfies(props -> {
+            assertThat(props.path("duration_ms").longValue()).isEqualTo(7000);
+            assertThat(props.path("item_code").textValue()).isEqualTo("FEEDING");
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void acceptsOmittedNullZeroAndMaximumDuration(boolean complete) throws Exception {
+        String path = durationPath(complete);
+        int success = complete ? 200 : 201;
+        String field = durationField(complete);
+        long max = complete ? Long.MAX_VALUE : 600_000;
+        ObjectNode legacy = durationBody(complete, 4);
+        sendDuration(path, legacy).andExpect(status().is(success));
+        if (complete) {
+            sendDuration(path, legacy.put(field, 7000)).andExpect(status().isOk());
+        }
+        sendDuration(path, durationBody(complete, 3).putNull(field)).andExpect(status().is(success));
+        sendDuration(path, durationBody(complete, 2).put(field, 0)).andExpect(status().is(success));
+        sendDuration(path, durationBody(complete, 1).put(field, max)).andExpect(status().is(success));
+        var props = durationProps(complete);
+        assertThat(props).hasSize(4);
+        assertThat(props.get(0).has("duration_ms")).isFalse();
+        assertThat(props.get(1).has("duration_ms")).isFalse();
+        assertThat(props.get(2).path("duration_ms").isIntegralNumber()).isTrue();
+        assertThat(props.get(2).path("duration_ms").longValue()).isZero();
+        assertThat(props.get(3).path("duration_ms").longValue()).isEqualTo(max);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rejectsInvalidDurationAndFailedRecordWithoutEvent(boolean complete) throws Exception {
+        String path = durationPath(complete);
+        ObjectNode body = durationBody(complete, 1);
+        String field = durationField(complete);
+        List<String> invalidValues = complete
+                ? List.of("-1", "1.5", "1.0", "\"7000\"", "9223372036854775808", "true", "{}", "[]")
+                : List.of("-1", "600001", "2147483648", "\"invalid\"", "true", "{}", "[]");
+        for (String invalid : invalidValues) {
+            body.set(field, mapper.readTree(invalid));
+            sendDuration(path, body).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        }
+        body.put(field, 7000);
+        if (complete) {
+            path = "/api/v1/routines/999999/complete";
+        } else {
+            body.put("petId", 999999);
+        }
+        sendDuration(path, body).andExpect(status().isNotFound());
+        assertThat(records.count()).isZero();
+        assertThat(durationProps(complete)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollsBackRecordAndItsDurationEventTogether(boolean complete) {
+        String path = durationPath(complete);
+        transactions.executeWithoutResult(tx -> {
+            try {
+                sendDuration(path, durationBody(complete, 1).put(durationField(complete), 7000))
+                        .andExpect(status().is(complete ? 200 : 201));
+                assertThat(records.count()).isEqualTo(1);
+                assertThat(durationProps(complete)).hasSize(1);
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
+            }
+            tx.setRollbackOnly();
+        });
+        assertThat(records.count()).isZero();
+        assertThat(durationProps(complete)).isEmpty();
+    }
+
+    private String durationPath(boolean complete) {
+        if (!complete) {
+            return "/api/v1/records";
+        }
+        Long itemId = items.findByCodeAndActiveTrue("FEEDING").orElseThrow().getId();
+        Routine routine = routines.saveAndFlush(Routine.active(pet.getId(), itemId, 3, clock.instant()));
+        return "/api/v1/routines/" + routine.getId() + "/complete";
+    }
+
+    private String durationField(boolean complete) {
+        return complete ? "durationMs" : "uxDurationMs";
+    }
+
+    private ObjectNode durationBody(boolean complete, int daysAgo) {
+        ObjectNode body = mapper.createObjectNode()
+                .put("clientRequestId", UUID.randomUUID().toString())
+                .put("occurredAt", OffsetDateTime.now(clock).minusDays(daysAgo).toString())
+                .put("outcome", "ATE_ALL");
+        if (!complete) {
+            body.put("petId", pet.getId()).put("itemCode", "FEEDING");
+        }
+        return body;
+    }
+
+    private ResultActions sendDuration(String path, ObjectNode body) throws Exception {
+        String token = tokens.issueAccessToken(owner.getId(), clock.instant()).value();
+        return mvc.perform(post(path).contentType("application/json")
+                .header("Authorization", "Bearer " + token).content(body.toString()));
+    }
+
+    private List<JsonNode> durationProps(boolean complete) {
+        return jdbc.query("select props_json from events where event_code = ? and source = 'SERVER' order by id",
+                (rs, index) -> {
+                    try {
+                        return mapper.readTree(rs.getBytes(1));
+                    } catch (java.io.IOException exception) {
+                        throw new IllegalStateException(exception);
+                    }
+                }, complete ? "EV-10" : "EV-12");
+    }
+
     @Test void createsAllSupportedItemsWithoutRoutineAndHandlesDateOnlyAndIdempotency() throws Exception {
         UUID key=UUID.randomUUID();
         CreateRecordRequest sameRequest=request(key,"FEEDING",FeedingOutcome.ATE_PART,null,null,"일부 먹음",TimePrecision.EXACT);
@@ -71,7 +218,7 @@ class RecordServiceIntegrationTest {
         assertThat(weight.record().occurredAt().toLocalTime()).isEqualTo(LocalTime.NOON);
         service.create(owner.getId(),request(UUID.randomUUID(),"SHED",null,null,mapper.readTree("{\"stage\":\"FINISHED\",\"observedDirectly\":true}"),null,TimePrecision.EXACT));
         service.create(owner.getId(),request(UUID.randomUUID(),"MEMO",null,null,null,"상태 양호",TimePrecision.EXACT));
-        assertThat(records.count()).isEqualTo(4); assertThat(events.findAll()).extracting(e->e.getEventCode()).containsOnly("EV-12");
+        assertThat(records.count()).isEqualTo(4); assertThat(events.findAll()).hasSize(4).extracting(e -> e.getEventCode()).containsOnly("EV-12");
     }
 
     @Test void validatesItemSpecificValuesTimesContactsAndOwnership() {
@@ -106,6 +253,7 @@ class RecordServiceIntegrationTest {
         RecordMutationResponse restored=service.restore(owner.getId(),first.record().id()); assertThat(restored.record().deletedAt()).isNull();
         assertThat(service.get(owner.getId(),first.record().id()).revisions()).extracting(RevisionResponse::changeType).containsExactly(RevisionChangeType.EDIT,RevisionChangeType.DELETE,RevisionChangeType.RESTORE);
         assertError(() -> service.restore(owner.getId(),first.record().id()),RecordErrorCode.RECORD_NOT_DELETED);
+        assertThat(events.findAll().stream().filter(event -> event.getEventCode().equals("EV-15"))).hasSize(3);
     }
 
     @Test void linksExistingRoutineRecalculatesDueDateAndReturnsPhotoUrl() {

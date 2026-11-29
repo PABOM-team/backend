@@ -1,6 +1,9 @@
 package com.pabom.backend.pet.application.service;
 
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
+import com.pabom.backend.careguideline.application.service.InitialRoutineCreationService;
+import com.pabom.backend.event.application.service.ServerEventRecorder;
+import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.pet.application.command.CreatePetCommand;
 import com.pabom.backend.pet.application.command.UpdatePetCommand;
@@ -10,13 +13,16 @@ import com.pabom.backend.pet.domain.error.PetErrorCode;
 import com.pabom.backend.pet.domain.repository.PetRepository;
 import com.pabom.backend.pet.domain.type.Certainty;
 import com.pabom.backend.pet.domain.type.Sex;
-import com.pabom.backend.species.domain.entity.Morph;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
-import com.pabom.backend.careguideline.application.service.InitialRoutineCreationService;
+import com.pabom.backend.species.domain.entity.Morph;
+import com.pabom.backend.species.domain.entity.Species;
+import com.pabom.backend.species.domain.repository.SpeciesRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -29,6 +35,8 @@ public class PetCommandService {
     private final PetRepository petRepository;
     private final PetValidator validator;
     private final Clock clock;
+    private final SpeciesRepository speciesRepository;
+    private final ServerEventRecorder serverEvents;
     private final CareRecordJpaRepository careRecordRepository;
     private final InitialRoutineCreationService initialRoutineCreationService;
 
@@ -78,6 +86,12 @@ public class PetCommandService {
         );
         Pet saved = petRepository.save(pet);
         initialRoutineCreationService.createIfApplicable(saved, now);
+        Map<String, Object> props = new HashMap<>();
+        props.put("stage_certainty", stageCertainty.name());
+        props.put("has_photo", command.photoFileId() != null);
+        speciesRepository.findById(command.speciesId()).map(Species::getCode)
+                .ifPresent(code -> props.put("species_code", code));
+        serverEvents.record(EventType.PET_REGISTERED, userId, now, props);
         return PetResult.from(saved);
     }
 

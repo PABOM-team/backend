@@ -19,6 +19,21 @@ class RoutineSwaggerTest {
     @Autowired MockMvc mvc;
 
     @Test
+    void documentsOptionalDurationAndValidationFailure() throws Exception {
+        String operation = "$.paths['/api/v1/routines/{routineId}/complete'].post";
+        String property = "$.components.schemas.CompleteRoutineRequest.properties.durationMs";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(property + ".type").value(hasItems("integer", "null")))
+                .andExpect(jsonPath(property + ".format").value("int64"))
+                .andExpect(jsonPath(property + ".minimum").value(0))
+                .andExpect(jsonPath(property + ".example").value(7000))
+                .andExpect(jsonPath(operation + ".requestBody.content['application/json']"
+                        + ".examples['수행 시간 포함'].value.durationMs").value(7000))
+                .andExpect(jsonPath(operation + ".responses['400'].content['application/json']"
+                        + ".examples.INVALID_DURATION.value.error.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
     void documentsTodayUpdateResetSchemasSecurityAndExamples() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/v1/today'].get.responses['200']").exists())

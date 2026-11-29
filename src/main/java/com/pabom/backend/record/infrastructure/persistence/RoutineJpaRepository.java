@@ -17,6 +17,9 @@ public interface RoutineJpaRepository extends JpaRepository<Routine, Long> {
     boolean existsByPetIdAndCareItemIdIn(Long petId, Collection<Long> careItemIds);
     void deleteAllByPetIdIn(Iterable<Long> petIds);
     void deleteAllByPetId(Long petId);
+    @Query("select r.petId from Routine r where r.id = :id")
+    Optional<Long> findPetIdById(@Param("id") Long id);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from Routine r where r.id=:id")
     Optional<Routine> findByIdForUpdate(@Param("id") Long id);

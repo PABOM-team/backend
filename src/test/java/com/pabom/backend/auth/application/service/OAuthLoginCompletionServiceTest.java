@@ -63,7 +63,9 @@ class OAuthLoginCompletionServiceTest {
                 TokenType.ACCESS
         )).isInstanceOf(IllegalArgumentException.class);
 
-        LoginEvent event = loginEventRepository.findAll().getFirst();
+        LoginEvent event = loginEventRepository.findAll().stream()
+                .filter(stored -> result.user().getId().equals(stored.getUserId()))
+                .findFirst().orElseThrow();
         assertThat(event.getEventCode()).isEqualTo("EV-02");
         assertThat(event.getEventName()).isEqualTo("login_succeeded");
         assertThat(event.isNewUser()).isTrue();

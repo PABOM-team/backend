@@ -9,20 +9,24 @@ import com.pabom.backend.careguideline.domain.entity.CareGuidelineVersion;
 import com.pabom.backend.careguideline.domain.entity.CareItemCodeMapping;
 import com.pabom.backend.careguideline.infrastructure.persistence.*;
 import com.pabom.backend.careguideline.presentation.request.*;
+import com.pabom.backend.event.application.service.ServerEventRecorder;
+import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.pet.domain.repository.PetRepository;
 import com.pabom.backend.pet.domain.type.PetStatus;
+import com.pabom.backend.record.application.service.FeedingOutcomePolicy;
 import com.pabom.backend.record.domain.entity.*;
 import com.pabom.backend.record.domain.error.*;
 import com.pabom.backend.record.domain.type.*;
-import com.pabom.backend.record.application.service.FeedingOutcomePolicy;
 import com.pabom.backend.record.infrastructure.persistence.*;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.*;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -48,9 +52,11 @@ public class RoutineActionService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final FeedingOutcomePolicy feedingOutcomes;
+    private final ServerEventRecorder serverEvents;
 
     @Transactional
     public RoutineActionResult complete(Long userId, Long routineId, CompleteRoutineRequest request) {
+        // 쓰기 전용 durationMs는 기존 요청 해시에서 제외하고, 재시도는 기존 결과를 반환해 이벤트를 추가하지 않는다.
         String hash = hash("COMPLETE", routineId, request);
         CareRecord replay = replay(userId, request.clientRequestId().toString(), hash);
         if (replay != null) return actionResult(replay, requireRoutine(routineId), statusOf(replay));
@@ -76,6 +82,17 @@ public class RoutineActionService {
         context.routine().finishOccurrence(actionDate, true,
                 dueDates.nextDueAfterCompletion(actionDate, context.routine().getIntervalDays()), now);
         routines.save(context.routine());
+        Map<String, Object> props = new HashMap<>();
+        props.put("item_code", context.item().getCode());
+        props.put("has_value", request.valueNum() != null || request.detail() != null && !request.detail().isNull());
+        if (request.outcome() != null) {
+            props.put("outcome", request.outcome().name());
+        }
+        // 측정값 생략과 실제 0ms를 구분하고, 업무 저장 성공 후 같은 트랜잭션에서만 이벤트를 남긴다.
+        if (request.durationMs() != null) {
+            props.put("duration_ms", request.durationMs());
+        }
+        serverEvents.record(EventType.TASK_COMPLETED, userId, now, props);
         return actionResult(saved, context.routine(), statusOf(saved));
     }
 
@@ -106,6 +123,8 @@ public class RoutineActionService {
         context.routine().finishOccurrence(actionDate, false,
                 dueDates.nextDueAfterCompletion(actionDate, context.routine().getIntervalDays()), now);
         routines.save(context.routine());
+        serverEvents.record(EventType.TASK_DEFERRED, userId, now,
+                Map.of("item_code", context.item().getCode(), "type", "skip"));
         return actionResult(saved, context.routine(), TodayTaskStatus.SKIPPED);
     }
 
@@ -145,12 +164,15 @@ public class RoutineActionService {
                 base, PostponementEventType.POSTPONED, now));
         routine.postpone(base, dueDates.toDateOnlyInstant(postponeTo), now);
         routines.save(routine);
+        serverEvents.record(EventType.TASK_DEFERRED, userId, now,
+                Map.of("item_code", context.item().getCode(), "type", "postpone"));
         return postponeResult(routine);
     }
 
     private Context ownedActiveContext(Long userId, Long routineId) {
-        Routine first = requireRoutine(routineId);
-        Pet pet = pets.findActiveByIdAndUserIdForUpdate(first.getPetId(), userId)
+        Long petId = routines.findPetIdById(routineId)
+                .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
+        Pet pet = pets.findActiveByIdAndUserIdForUpdate(petId, userId)
                 .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
         if (pet.getStatus() != PetStatus.ACTIVE) throw new BusinessException(RecordErrorCode.PET_NOT_ACTIVE);
         Routine routine = routines.findByIdForUpdate(routineId)
