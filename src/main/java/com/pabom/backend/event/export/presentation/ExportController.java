@@ -20,11 +20,12 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
-import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -35,6 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequiredArgsConstructor
+@Slf4j
 @Tag(name = "운영 데이터 내보내기")
 public class ExportController {
 
@@ -51,8 +53,12 @@ public class ExportController {
                     주차가 기간에 완전히 포함되지 않거나 지표를 판단할 근거가 부족하면 해당 값은 비워 둡니다.
                     """)
     @ApiResponse(responseCode = "200", description = "CSV 다운로드",
-            headers = @Header(name = HttpHeaders.CONTENT_DISPOSITION,
-                    schema = @Schema(type = "string", example = "attachment; filename=pabom_events_2026-11-01_2026-11-29.csv")),
+            headers = {
+                    @Header(name = HttpHeaders.CONTENT_DISPOSITION,
+                            schema = @Schema(type = "string", example = "attachment; filename=pabom_events_2026-11-01_2026-11-29.csv")),
+                    @Header(name = HttpHeaders.CONTENT_LENGTH, description = "생성된 CSV의 전체 바이트 수",
+                            schema = @Schema(type = "integer", format = "int64"))
+            },
             content = @Content(mediaType = "text/csv; charset=UTF-8", schema = @Schema(type = "string"),
                     examples = {@ExampleObject(name = "events", value = EVENTS), @ExampleObject(name = "metrics", value = METRICS)}))
     @ApiResponse(responseCode = "400", description = "유형 또는 요청 형식 오류",
@@ -93,20 +99,37 @@ public class ExportController {
         service.requireAdmin(user.userId());
         ExportQuery query = ExportQuery.parse(type, from, to, cohort, includeExcluded);
         var userKey = keys.forDownload();
-        response.setContentType("text/csv; charset=UTF-8");
-        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=pabom_%s_%s_%s.csv"
-                .formatted(type, query.from(), query.to()));
-        var writer = new BufferedWriter(new OutputStreamWriter(response.getOutputStream(), StandardCharsets.UTF_8));
+        // DB 조회가 중간에 실패하면 부분 CSV가 200으로 확정되므로, 완료된 파일만 응답에 쓴다.
+        var file = Files.createTempFile("pabom-export-", ".csv");
         try {
-            service.write(user.userId(), query, userKey, new CsvWriter(writer));
-            writer.flush();
+            try (var writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                service.write(user.userId(), query, userKey, new CsvWriter(writer));
+            }
+            long length = Files.size(file);
+            try (var input = Files.newInputStream(file, StandardOpenOption.DELETE_ON_CLOSE)) {
+                response.setContentType("text/csv; charset=UTF-8");
+                response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+                response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=pabom_%s_%s_%s.csv"
+                        .formatted(type, query.from(), query.to()));
+                response.setContentLengthLong(length);
+                input.transferTo(response.getOutputStream());
+                response.flushBuffer();
+            }
         } catch (IOException | RuntimeException exception) {
             if (!response.isCommitted()) {
                 response.reset();
                 response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                throw exception;
             }
-            throw exception;
+            // 응답 확정 이후에는 JSON을 섞지 않는다. 클라이언트는 Content-Length로 전송 누락을 판별할 수 있다.
+            log.warn("Admin CSV transfer interrupted. adminId={} type={} error={}",
+                    user.userId(), query.type(), exception.getClass().getSimpleName());
+        } finally {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException exception) {
+                log.warn("Admin CSV temporary file cleanup failed. adminId={} type={}", user.userId(), query.type());
+            }
         }
     }
 }

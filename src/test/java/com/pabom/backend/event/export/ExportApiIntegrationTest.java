@@ -1,6 +1,8 @@
 package com.pabom.backend.event.export;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -13,6 +15,8 @@ import com.pabom.backend.event.domain.entity.LoginEvent;
 import com.pabom.backend.event.domain.type.EventSource;
 import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.event.export.application.ExportService;
+import com.pabom.backend.event.export.infrastructure.ExportRepository;
+import com.pabom.backend.event.export.infrastructure.ExportRepository.Event;
 import com.pabom.backend.event.export.presentation.CsvWriter;
 import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.user.domain.aggregate.User;
@@ -21,6 +25,7 @@ import java.io.StringWriter;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +33,9 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -57,6 +65,19 @@ class ExportApiIntegrationTest {
     @Autowired TransactionTemplate transactions;
 
     private long admin;
+
+    @MockitoSpyBean ExportRepository exportRepository;
+
+    @DynamicPropertySource
+    static void useDisposableMysqlWhenConfigured(DynamicPropertyRegistry registry) {
+        String url = System.getenv("EXPORT_TEST_MYSQL_URL");
+        if (url != null && !url.isBlank()) {
+            registry.add("spring.datasource.url", () -> url);
+            registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+            registry.add("spring.datasource.username", () -> System.getenv("EXPORT_TEST_MYSQL_USER"));
+            registry.add("spring.datasource.password", () -> System.getenv("EXPORT_TEST_MYSQL_PASSWORD"));
+        }
+    }
 
     @BeforeEach
     void prepare() {
@@ -110,14 +131,18 @@ class ExportApiIntegrationTest {
                 .andExpect(header().string("Content-Disposition", "attachment; filename=pabom_events_" + FROM + "_" + TO + ".csv"))
                 .andReturn().getResponse();
         assertThat(response.getContentAsByteArray()).startsWith((byte) 0xef, (byte) 0xbb, (byte) 0xbf);
+        assertThat(response.getHeader("Content-Length")).isEqualTo(Integer.toString(response.getContentAsByteArray().length));
         String body = response.getContentAsString();
         List<String> rows = body.lines().toList();
         assertThat(rows).hasSize(6);
         assertThat(rows.get(0)).isEqualTo("\ufeff" + ExportService.EVENTS_HEADER);
         String key = rows.get(1).split(",")[3];
         assertThat(key).matches("u_[a-f0-9]{64}");
-        assertThat(rows.get(1)).contains("page_viewed,CLIENT," + key, "\"{\"\"screen_id\"\":\"\"SCR-H01\"\"}\"",
+        assertThat(rows.get(1)).contains("page_viewed,CLIENT," + key,
                 "2026-11-16T00:00:00+09:00", "2026-11-16T00:00:01+09:00");
+        String csvProps = rows.get(1).split(",")[7];
+        assertThat(mapper.readTree(csvProps.substring(1, csvProps.length() - 1).replace("\"\"", "\""))
+                .path("screen_id").asText()).isEqualTo("SCR-H01");
         assertThat(rows.get(2)).contains("login_succeeded,SERVER," + key);
         assertThat(rows.get(3)).contains("legal_guide_viewed,CLIENT,,");
         assertThat(rows.get(4)).contains("page_viewed,CLIENT,,");
@@ -167,6 +192,28 @@ class ExportApiIntegrationTest {
         assertThat(csv("metrics", "UT3", false)).contains(",UT3,,,0,1,1,1,0,,0");
         assertThat(checked("metrics", FROM, "2026-11-18").andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString()).contains(",UT1,180,true,10000,3,0.666667,,,,0");
+    }
+
+    @Test
+    void returnsJsonWithoutPartialCsvWhenQueryFailsAfterWritingManyRows() throws Exception {
+        Instant at = Instant.parse(START);
+        Event row = new Event(UUID.randomUUID().toString(), "page_viewed", "CLIENT", null, null,
+                null, null, "{}", at, at);
+        doAnswer(invocation -> {
+            Consumer<Event> writeRow = invocation.getArgument(1);
+            for (int i = 0; i < 500; i++) {
+                writeRow.accept(row);
+            }
+            throw new IllegalStateException("simulated database cursor failure");
+        }).when(exportRepository).events(any(), any());
+
+        var response = mvc.perform(request("events", FROM, TO).accept("text/csv")
+                        .header("Authorization", token(admin)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"))
+                .andReturn().getResponse();
+        assertThat(response.getContentAsString()).doesNotContain("page_viewed", ExportService.EVENTS_HEADER);
     }
 
     @Test
