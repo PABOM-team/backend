@@ -81,6 +81,8 @@ class WithdrawalCleanupServiceIntegrationTest {
         File file = files.saveAndFlush(File.temporary(
                 userId, FilePurpose.PET_PHOTO, "image/png", 100, 10, 10,
                 "users/" + userId + "/pet.png", now));
+        File unregistered = files.saveAndFlush(File.temporary(userId, FilePurpose.RECORD_PHOTO,
+                "image/png", 100, 10, 10, "users/" + userId + "/unregistered.png", now));
         pets.saveAndFlush(Pet.create(
                 userId, UUID.randomUUID().toString(), 1L, "개체", List.of(), null,
                 null, null, null, Certainty.UNKNOWN, Sex.UNKNOWN,
@@ -100,7 +102,11 @@ class WithdrawalCleanupServiceIntegrationTest {
 
         assertThat(jobs.findById(jobId).orElseThrow().getStatus())
                 .isEqualTo(CleanupJobStatus.FAILED);
-        assertThat(files.findAllByOwnerId(userId)).hasSize(1);
+        assertThat(files.findAllByOwnerId(userId)).singleElement().satisfies(remaining -> {
+            assertThat(remaining.getId()).isEqualTo(file.getId());
+            assertThat(remaining.getCleanupRetryAt()).isNotNull();
+        });
+        verify(storage).delete(unregistered.getStorageKey());
 
         reset(storage);
         cleanupService.process(jobId);

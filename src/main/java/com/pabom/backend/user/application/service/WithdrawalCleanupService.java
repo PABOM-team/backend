@@ -2,8 +2,7 @@ package com.pabom.backend.user.application.service;
 
 import com.pabom.backend.agreement.domain.repository.UserAgreementRepository;
 import com.pabom.backend.event.domain.repository.LoginEventRepository;
-import com.pabom.backend.file.application.port.FileStoragePort;
-import com.pabom.backend.file.domain.repository.FileRepository;
+import com.pabom.backend.file.application.service.FileCleanupService;
 import com.pabom.backend.notification.domain.repository.NotificationLogRepository;
 import com.pabom.backend.notification.domain.repository.NotificationSettingRepository;
 import com.pabom.backend.notification.domain.repository.PushTokenRepository;
@@ -33,8 +32,7 @@ public class WithdrawalCleanupService {
     private static final int BATCH_SIZE = 50;
 
     private final WithdrawalCleanupJobJpaRepository jobRepository;
-    private final FileRepository fileRepository;
-    private final FileStoragePort fileStorage;
+    private final FileCleanupService fileCleanup;
     private final PetRepository petRepository;
     private final CareRecordRevisionJpaRepository recordRevisionRepository;
     private final CareRecordJpaRepository recordRepository;
@@ -79,30 +77,28 @@ public class WithdrawalCleanupService {
                 return;
             }
 
-            List<String> storageKeys = transactions.execute(status ->
-                    fileRepository.findAllByOwnerId(userId).stream()
-                            .map(com.pabom.backend.file.domain.entity.File::getStorageKey)
-                            .toList());
-            storageKeys.forEach(fileStorage::delete);
-
             transactions.executeWithoutResult(status -> {
-                // Withdrawal keeps its 24-hour policy: it removes active and soft-deleted pets immediately,
-                // independently of the pet cleanup scheduler's 30-day retention period.
+                // 탈퇴의 24시간 정책을 유지하기 위해 개체 보존 기간과 무관하게 참조부터 정리한다.
                 List<Long> petIds = petRepository.findAllIncludingDeletedByUserId(userId).stream()
                         .map(com.pabom.backend.pet.domain.entity.Pet::getId).toList();
                 recordRevisionRepository.deleteAllByUserId(userId);
                 recordRepository.deleteAllByUserId(userId);
                 routineRepository.deleteAllByPetIdIn(petIds);
                 petRepository.deleteAllByUserId(userId);
-                fileRepository.deleteAllByOwnerId(userId);
                 agreementRepository.deleteAllByUserId(userId);
                 refreshTokenRepository.deleteAllByUserId(userId);
                 loginEventRepository.anonymizeByUserId(userId);
                 pushTokenRepository.deleteAllByUserId(userId);
                 notificationSettingRepository.deleteByUserId(userId);
                 notificationLogRepository.deleteAllByUserId(userId);
-                requiredJob(jobId).complete(clock.instant());
+                fileCleanup.registerWithdrawnOwner(userId);
             });
+
+            // DB 참조가 커밋된 다음 즉시 파일을 처리한다. 미등록 파일의 유예 시간도 기다리지 않는다.
+            if (!fileCleanup.processWithdrawnOwner(userId)) {
+                throw new IllegalStateException("Withdrawal file cleanup remains pending");
+            }
+            transactions.executeWithoutResult(status -> requiredJob(jobId).complete(clock.instant()));
         } catch (RuntimeException failure) {
             log.warn("Withdrawal cleanup failed. jobId={}", jobId, failure);
             transactions.executeWithoutResult(status -> {

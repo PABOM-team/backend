@@ -5,26 +5,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
 class GitHubActionsWorkflowTest {
 
     @Test
-    void parsesCiWorkflowWithValidationAndDevDeploymentJobs() throws IOException {
+    void parsesReusableCiWithoutEnvironmentOrDeploymentPermissions() throws IOException {
         String source = Files.readString(Path.of(".github/workflows/ci.yml"));
-
-        Object loaded = new Yaml().load(source);
-
-        assertThat(loaded).isInstanceOf(Map.class);
-        Map<?, ?> workflow = (Map<?, ?>) loaded;
-        assertThat(workflow.get("jobs")).isInstanceOf(Map.class);
-        Map<?, ?> jobs = (Map<?, ?>) workflow.get("jobs");
-        assertThat(jobs.containsKey("develop-branch-name")).isTrue();
-        assertThat(jobs.containsKey("main-branch-name")).isTrue();
-        assertThat(jobs.containsKey("build")).isTrue();
-        assertThat(jobs.containsKey("deploy-dev")).isTrue();
+        var workflow = parse(source);
+        assertThat(triggers(workflow).keySet()).isEqualTo(Set.of("workflow_call"));
+        assertThat(map(workflow.get("jobs")).keySet()).isEqualTo(Set.of("build"));
+        assertThat(workflow.get("permissions")).isEqualTo(Map.of("contents", "read"));
         assertThat(source).contains(
                 "SPRING_PROFILES_ACTIVE: ci",
                 "DB_HOST: 127.0.0.1",
@@ -43,10 +38,32 @@ class GitHubActionsWorkflowTest {
         assertThat(source).doesNotContain(
                 "SPRING_PROFILES_ACTIVE: local",
                 "ci_password",
-                "ci_root_password"
+                "ci_root_password",
+                "id-token: write",
+                "secrets."
         );
+        assertThat(source).contains("pabom-dev-${{ github.sha }}", "pabom-prod-${{ github.sha }}",
+                "build/libs/app.jar.sha256", "export SPRING_PROFILES_ACTIVE=prod", "seed-ci");
 
+        String ciConfiguration = Files.readString(Path.of("src/main/resources/application-ci.yml"));
+        assertThat(ciConfiguration).contains(
+                "jdbc:mysql://${DB_HOST}:${DB_PORT}/${DB_NAME}",
+                "username: ${DB_USERNAME}",
+                "password: ${DB_PASSWORD}",
+                "ddl-auto: validate",
+                "enabled: true"
+        );
+    }
+
+    @Test
+    void preservesDevelopmentDeploymentAndCallsSharedCi() throws IOException {
+        String source = Files.readString(Path.of(".github/workflows/deploy-dev.yml"));
+        assertCaller(source, "develop", "develop-branch-name", "deploy-dev", false);
         assertThat(source).contains(
+                "github.event_name == 'push'",
+                "github.ref == 'refs/heads/develop'",
+                "github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'",
+                "pabom-dev-${{ github.sha }}",
                 "vars.DEV_DEPLOY_ENABLED == 'true'",
                 "id-token: write",
                 "contents: read",
@@ -72,14 +89,44 @@ class GitHubActionsWorkflowTest {
                 "ssh -i"
         );
 
-        String ciConfiguration = Files.readString(Path.of("src/main/resources/application-ci.yml"));
-        assertThat(ciConfiguration).contains(
-                "jdbc:mysql://${DB_HOST}:${DB_PORT}/${DB_NAME}",
-                "username: ${DB_USERNAME}",
-                "password: ${DB_PASSWORD}",
-                "ddl-auto: validate",
-                "enabled: true"
-        );
+    }
+
+    @Test
+    void limitsProductionDeploymentToEnabledMainPushAndKeepsBundleChecks() throws IOException {
+        String source = Files.readString(Path.of(".github/workflows/deploy-prod.yml"));
+        assertCaller(source, "main", "main-branch-name", "deploy-prod", true);
+        assertThat(source).contains("github.event_name == 'push'", "github.ref == 'refs/heads/main'",
+                "vars.PROD_DEPLOY_ENABLED == 'true'", "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'",
+                "environment: production", "id-token: write", "cancel-in-progress: false",
+                "pabom-prod-${{ github.sha }}", "sha256sum -c app.jar.sha256", "sha256sum -c -",
+                "100000000000000 + GITHUB_RUN_NUMBER", "git ls-remote", ".ResponseCode")
+                .doesNotContain("StandardOutputContent", "StandardErrorContent");
+    }
+
+    private static void assertCaller(String source, String branch, String branchCheck, String deployment, boolean production) {
+        var workflow = parse(source);
+        var triggers = triggers(workflow);
+        assertThat(triggers.keySet()).isEqualTo(Set.of("push", "pull_request", "workflow_dispatch"));
+        assertThat(map(triggers.get("push")).get("branches")).isEqualTo(List.of(branch));
+        assertThat(map(triggers.get("pull_request")).get("branches")).isEqualTo(List.of(branch));
+        var jobs = map(workflow.get("jobs"));
+        assertThat(jobs.keySet()).isEqualTo(Set.of(branchCheck, "build", deployment));
+        assertThat(map(jobs.get("build")).get("uses")).isEqualTo("./.github/workflows/ci.yml");
+        assertThat(map(jobs.get("build")).get("with")).isEqualTo(Map.of("production", production));
+        assertThat(map(jobs.get(deployment)).get("needs")).isEqualTo("build");
+    }
+
+    private static Map<?, ?> triggers(Map<?, ?> workflow) {
+        return map(workflow.containsKey("on") ? workflow.get("on") : workflow.get(Boolean.TRUE));
+    }
+
+    private static Map<?, ?> parse(String source) {
+        return map(new Yaml().load(source));
+    }
+
+    private static Map<?, ?> map(Object value) {
+        assertThat(value).isInstanceOf(Map.class);
+        return (Map<?, ?>) value;
     }
 
     @Test

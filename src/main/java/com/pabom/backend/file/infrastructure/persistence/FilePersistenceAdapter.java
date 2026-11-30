@@ -4,7 +4,6 @@ import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.repository.FileRepository;
 import com.pabom.backend.file.domain.type.FileStatus;
 import java.util.Optional;
-import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 
@@ -25,12 +24,7 @@ public class FilePersistenceAdapter implements FileRepository {
     }
 
     @Override
-    public List<File> findAllByOwnerId(Long ownerId) {
-        return repository.findAllByOwnerId(ownerId);
-    }
-
-    @Override
-    public void deleteAllByOwnerId(Long ownerId) {
-        repository.deleteAllByOwnerId(ownerId);
+    public Optional<File> findAccessibleForUpdate(Long id, Long ownerId) {
+        return repository.findAccessibleForUpdate(id, ownerId, FileStatus.DELETED);
     }
 }

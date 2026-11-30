@@ -2,7 +2,6 @@ package com.pabom.backend.file.domain.repository;
 
 import com.pabom.backend.file.domain.entity.File;
 import java.util.Optional;
-import java.util.List;
 
 public interface FileRepository {
 
@@ -10,7 +9,5 @@ public interface FileRepository {
 
     Optional<File> findAccessibleByIdAndOwnerId(Long id, Long ownerId);
 
-    List<File> findAllByOwnerId(Long ownerId);
-
-    void deleteAllByOwnerId(Long ownerId);
+    Optional<File> findAccessibleForUpdate(Long id, Long ownerId);
 }

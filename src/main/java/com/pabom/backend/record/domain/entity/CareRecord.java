@@ -3,6 +3,7 @@ package com.pabom.backend.record.domain.entity;
 import com.pabom.backend.record.domain.type.*;
 import jakarta.persistence.*;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -10,6 +11,7 @@ import java.time.LocalDate;
 @Table(name = "care_records", uniqueConstraints = @UniqueConstraint(
         name = "uk_care_records_user_client_request", columnNames = {"user_id", "client_request_id"}))
 public class CareRecord {
+    public static final Duration RESTORE_WINDOW = Duration.ofDays(30);
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
     @Column(name = "user_id", nullable = false) private Long userId;
     @Column(name = "pet_id", nullable = false) private Long petId;

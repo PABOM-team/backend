@@ -113,7 +113,7 @@ public class PetValidator {
         if (photoFileId == null) {
             return;
         }
-        File file = fileRepository.findAccessibleByIdAndOwnerId(photoFileId, userId)
+        File file = fileRepository.findAccessibleForUpdate(photoFileId, userId)
                 .orElseThrow(() -> new BusinessException(PetErrorCode.PET_PHOTO_INVALID));
         if (file.getPurpose() != FilePurpose.PET_PHOTO) {
             throw new BusinessException(PetErrorCode.PET_PHOTO_INVALID);

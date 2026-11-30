@@ -47,7 +47,9 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
             + "where r.petId=:petId and r.photoFileId is not null")
     List<Long> findPhotoFileIdsByPetId(@Param("petId") Long petId);
 
-    long countByPhotoFileIdAndPetIdNot(Long photoFileId, Long petId);
+    @Modifying
+    @Query("update CareRecord r set r.photoFileId = null where r.photoFileId = :fileId and r.deletedAt < :cutoff")
+    int detachExpiredPhoto(@Param("fileId") Long fileId, @Param("cutoff") Instant cutoff);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from CareRecord r where r.petId=:petId")
