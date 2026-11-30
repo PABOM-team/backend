@@ -1,6 +1,6 @@
 spring:
   datasource:
-    url: jdbc:mysql://${DB_HOST}:${DB_PORT}/${DB_NAME}?useSSL=true&serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+    url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
     hikari:
@@ -14,23 +14,34 @@ spring:
     hibernate:
       ddl-auto: validate
   flyway:
+    enabled: true
+    validate-on-migrate: true
+    clean-disabled: true
     baseline-on-migrate: false
 
 server:
   forward-headers-strategy: framework
 
 app:
+  exports:
+    hmac-secret: ${EXPORT_HMAC_SECRET}
   auth:
-    allowed-origins: ${AUTH_ALLOWED_ORIGINS:https://pabom.app}
+    allowed-origins: ${AUTH_ALLOWED_ORIGINS}
+    app-redirect:
+      allowed-uris: ${AUTH_APP_REDIRECT_URIS:pabom://auth/callback/{provider}}
     refresh-cookie-secure: true
     refresh-cookie-same-site: Lax
   jwt:
     secret: ${JWT_SECRET}
   kakao:
+    client-id: ${KAKAO_CLIENT_ID}
+    client-secret: ${KAKAO_CLIENT_SECRET}
     redirect-uri: ${KAKAO_REDIRECT_URI:https://api.pabom.app/api/v1/auth/kakao/callback}
     app-redirect-uri: ${KAKAO_APP_REDIRECT_URI:https://api.pabom.app/api/v1/auth/kakao/app-callback}
     state-cookie-secure: true
   google:
+    client-id: ${GOOGLE_CLIENT_ID}
+    client-secret: ${GOOGLE_CLIENT_SECRET}
     redirect-uri: ${GOOGLE_REDIRECT_URI:https://api.pabom.app/api/v1/auth/google/callback}
     app-redirect-uri: ${GOOGLE_APP_REDIRECT_URI:https://api.pabom.app/api/v1/auth/google/app-callback}
     state-cookie-secure: true
