@@ -50,6 +50,9 @@ public class S3FileStorageAdapter implements FileStoragePort {
         s3Client.deleteObject(DeleteObjectRequest.builder()
                 .bucket(properties.bucket())
                 .key(storageKey)
+                // 삭제 중 보유하는 DB 행 잠금 시간이 네트워크 장애에 따라 길어지지 않도록 제한한다.
+                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(15))
+                        .apiCallAttemptTimeout(Duration.ofSeconds(5)))
                 .build());
     }
 }

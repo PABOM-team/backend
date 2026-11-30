@@ -55,8 +55,6 @@ public interface PetJpaRepository extends JpaRepository<Pet, Long> {
     @Query("select p from Pet p where p.id = :id and p.deletedAt is not null")
     Optional<Pet> findDeletedByIdForUpdate(@Param("id") Long id);
 
-    long countByPhotoFileIdAndIdNot(Long photoFileId, Long id);
-
     @Modifying(flushAutomatically = true)
     @Query(value = "delete from pet_morphs where pet_id = :petId", nativeQuery = true)
     void deleteMorphLinksByPetId(@Param("petId") Long petId);

@@ -52,6 +52,9 @@ public class File {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "cleanup_retry_at")
+    private Instant cleanupRetryAt;
+
     protected File() {
     }
 
@@ -92,6 +95,19 @@ public class File {
 
     public void delete() {
         this.status = FileStatus.DELETED;
+    }
+
+    public void queueCleanup(Instant nextAttemptAt) {
+        delete();
+        deferCleanup(nextAttemptAt);
+    }
+
+    public void deferCleanup(Instant nextAttemptAt) {
+        this.cleanupRetryAt = nextAttemptAt;
+    }
+
+    public Instant getCleanupRetryAt() {
+        return cleanupRetryAt;
     }
 
     public Long getId() {

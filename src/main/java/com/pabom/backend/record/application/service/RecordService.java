@@ -8,6 +8,7 @@ import com.pabom.backend.careguideline.application.service.RoutineDueDateCalcula
 import com.pabom.backend.event.application.service.ServerEventRecorder;
 import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.file.application.port.FileStoragePort;
+import com.pabom.backend.file.application.service.FileCleanupService;
 import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.error.FileErrorCode;
 import com.pabom.backend.file.domain.type.FilePurpose;
@@ -44,7 +45,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RecordService {
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final Instant MIN_OCCURRED_AT = LocalDate.of(2000, 1, 1).atStartOfDay(KST).toInstant();
-    private static final Duration RESTORE_WINDOW = Duration.ofDays(30);
+
     private static final Pattern CONTACT = Pattern.compile("(?i)(?:[\\w.%+-]+@[\\w.-]+\\.[a-z]{2,}|(?:\\+?82[- .]?)?0?1[016789][- .]?\\d{3,4}[- .]?\\d{4})");
 
     private final CareRecordJpaRepository records;
@@ -54,6 +55,7 @@ public class RecordService {
     private final PetJpaRepository pets;
     private final FileJpaRepository files;
     private final FileStoragePort storage;
+    private final FileCleanupService fileCleanup;
     private final ObjectMapper objectMapper;
     private final ServerEventRecorder serverEvents;
     private final Clock clock;
@@ -104,7 +106,7 @@ public class RecordService {
         CareRecord record = ownedRecord(userId, recordId);
         if (pets.findOwnedById(record.getPetId(), userId).isEmpty()) throw error(RecordErrorCode.RECORD_NOT_FOUND);
         Instant now = clock.instant();
-        if (record.getDeletedAt() != null && record.getDeletedAt().plus(RESTORE_WINDOW).isBefore(now))
+        if (record.getDeletedAt() != null && record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW).isBefore(now))
             throw error(RecordErrorCode.RECORD_NOT_FOUND);
         List<RevisionResponse> history = revisions.findAllByCareRecordIdOrderByIdAsc(recordId).stream()
                 .map(this::toRevision).toList();
@@ -127,11 +129,13 @@ public class RecordService {
         BigDecimal value = request.has("valueNum") ? request.getValueNum() : record.getValueNum();
         JsonNode detail = request.has("detail") ? request.getDetail() : parse(record.getDetailJson());
         String memo = request.has("memo") ? clean(request.getMemo()) : record.getMemo();
-        Long photoId = request.has("photoFileId") ? request.getPhotoFileId() : record.getPhotoFileId();
+        Long previousPhotoId = record.getPhotoFileId();
+        Long photoId = request.has("photoFileId") ? request.getPhotoFileId() : previousPhotoId;
         validateOccurredAt(occurredAt, precision); validateValues(item, outcome, value, detail, memo);
         if (request.has("outcome")) feedingOutcomes.validate(
                 pets.findById(record.getPetId()).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND)),
                 item, record.getGuidelineVersionId(), outcome);
+        fileCleanup.lockPreviousBeforeNewPhoto(previousPhotoId, photoId);
         validatePhoto(userId, photoId);
 
         ObjectNode before = snapshot(record);
@@ -144,8 +148,11 @@ public class RecordService {
         records.saveAndFlush(record);
         ObjectNode after = snapshot(record);
         List<String> changed = changed(before, after);
-        revisions.save(CareRecordRevision.of(record.getId(), firstResult ? RevisionChangeType.RESULT_ADDED : RevisionChangeType.EDIT,
-                json(objectMapper.valueToTree(changed)), json(before), json(after), now));
+        saveRevision(record.getId(), firstResult ? RevisionChangeType.RESULT_ADDED : RevisionChangeType.EDIT,
+                json(objectMapper.valueToTree(changed)), before, after, now);
+        if (previousPhotoId != null && !Objects.equals(previousPhotoId, photoId)) {
+            fileCleanup.registerReleasedFiles(List.of(previousPhotoId));
+        }
         Routine routine = record.getRoutineId() == null ? null : routines.findById(record.getRoutineId()).orElse(null);
         RoutineUpdatedResponse routineUpdated = recalculate(userId, routine, now);
         serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "edit"));
@@ -158,15 +165,14 @@ public class RecordService {
         Routine routine = record.getRoutineId() == null ? null : routines.findById(record.getRoutineId()).orElse(null);
         if (record.getDeletedAt() != null) {
             return new DeleteRecordResponse(record.getId(), atKst(record.getDeletedAt()),
-                    atKst(record.getDeletedAt().plus(RESTORE_WINDOW)), currentRoutine(routine));
+                    atKst(record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW)), currentRoutine(routine));
         }
         Instant now = clock.instant(); ObjectNode before = snapshot(record);
         record.delete(now); records.saveAndFlush(record); ObjectNode after = snapshot(record);
-        revisions.save(CareRecordRevision.of(record.getId(), RevisionChangeType.DELETE, "[\"deletedAt\"]",
-                json(before), json(after), now));
+        saveRevision(record.getId(), RevisionChangeType.DELETE, "[\"deletedAt\"]", before, after, now);
         RoutineUpdatedResponse updated = recalculate(userId, routine, now);
         serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "delete"));
-        return new DeleteRecordResponse(record.getId(), atKst(now), atKst(now.plus(RESTORE_WINDOW)), updated);
+        return new DeleteRecordResponse(record.getId(), atKst(now), atKst(now.plus(CareRecord.RESTORE_WINDOW)), updated);
     }
 
     @Transactional
@@ -174,7 +180,7 @@ public class RecordService {
         CareRecord record = ownedRecordForUpdate(userId, recordId);
         if (record.getDeletedAt() == null) throw error(RecordErrorCode.RECORD_NOT_DELETED);
         Instant now = clock.instant();
-        if (record.getDeletedAt().plus(RESTORE_WINDOW).isBefore(now)) throw error(RecordErrorCode.RESTORE_WINDOW_EXPIRED);
+        if (record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW).isBefore(now)) throw error(RecordErrorCode.RESTORE_WINDOW_EXPIRED);
         Pet pet = ownedPetForUpdate(userId, record.getPetId());
         if (pet.getStatus() != PetStatus.ACTIVE) throw error(RecordErrorCode.PET_NOT_ACTIVE);
         if (record.getActionDate() != null && records.existsByRoutineIdAndActionDateAndDeletedAtIsNullAndIdNot(
@@ -188,8 +194,7 @@ public class RecordService {
             throw exception;
         }
         ObjectNode after = snapshot(record);
-        revisions.save(CareRecordRevision.of(record.getId(), RevisionChangeType.RESTORE, "[\"deletedAt\"]",
-                json(before), json(after), now));
+        saveRevision(record.getId(), RevisionChangeType.RESTORE, "[\"deletedAt\"]", before, after, now);
         Routine routine = record.getRoutineId() == null ? null : routines.findById(record.getRoutineId()).orElse(null);
         RoutineUpdatedResponse updated = recalculate(userId, routine, now);
         serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "restore"));
@@ -214,7 +219,7 @@ public class RecordService {
         }
         Cursor decoded = cursor == null || cursor.isBlank() ? null : decodeCursor(cursor);
         final List<Long> filterItemIds = itemIds;
-        Instant deletedCutoff = clock.instant().minus(RESTORE_WINDOW);
+        Instant deletedCutoff = clock.instant().minus(CareRecord.RESTORE_WINDOW);
         Specification<CareRecord> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("userId"), userId));
@@ -304,7 +309,7 @@ public class RecordService {
     private boolean containsContact(String value) { return value != null && CONTACT.matcher(value).find(); }
     private void validatePhoto(Long userId, Long photoFileId) {
         if (photoFileId == null) return;
-        File file = files.findByIdAndOwnerIdAndStatusNot(photoFileId, userId, FileStatus.DELETED)
+        File file = files.findAccessibleForUpdate(photoFileId, userId, FileStatus.DELETED)
                 .orElseThrow(() -> error(FileErrorCode.FILE_NOT_FOUND));
         if (file.getPurpose() != FilePurpose.RECORD_PHOTO) throw error(FileErrorCode.FILE_NOT_FOUND);
     }
@@ -347,7 +352,7 @@ public class RecordService {
                 record.getValueNum(), item.getUnit(), parse(record.getDetailJson()), record.getMemo(),
                 record.getSkipReasonCode(), photo,
                 record.getStandardVersionLabel(), record.getRevisionNo(), atKst(record.getDeletedAt()),
-                record.getDeletedAt() == null ? null : atKst(record.getDeletedAt().plus(RESTORE_WINDOW)));
+                record.getDeletedAt() == null ? null : atKst(record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW)));
     }
     private RecordListItemResponse toListItem(CareRecord record) {
         Pet pet = pets.findById(record.getPetId()).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
@@ -383,6 +388,16 @@ public class RecordService {
         catch (JsonProcessingException e) { throw new IllegalStateException(e); }
         return new RevisionResponse(revision.getId(), revision.getChangeType(), fields,
                 parse(revision.getBeforeJson()), parse(revision.getAfterJson()), atKst(revision.getCreatedAt()));
+    }
+    private void saveRevision(Long recordId, RevisionChangeType type, String fields,
+            ObjectNode before, ObjectNode after, Instant now) {
+        // 스냅샷과 파일 참조를 같은 트랜잭션에서 저장해야 교체한 이전 사진도 보호된다.
+        JsonNode beforePhoto = before.get("photoFileId");
+        JsonNode afterPhoto = after.get("photoFileId");
+        revisions.save(CareRecordRevision.withPhotoReferences(recordId, type, fields,
+                json(before), json(after), now,
+                beforePhoto.isNull() ? null : beforePhoto.longValue(),
+                afterPhoto.isNull() ? null : afterPhoto.longValue()));
     }
     private ObjectNode snapshot(CareRecord r) {
         ObjectNode node = objectMapper.createObjectNode();

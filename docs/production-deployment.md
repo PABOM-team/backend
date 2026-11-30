@@ -4,6 +4,14 @@
 
 ## 파이프라인
 
+| 워크플로 | 실행 범위 |
+| --- | --- |
+| `.github/workflows/ci.yml` | `workflow_call`로만 실행되는 공통 빌드. 배포 권한과 Environment 없이 검증하고 같은 호출 실행에 artifact를 저장한다. |
+| `.github/workflows/deploy-dev.yml` | `develop` PR·push의 개발 검증. `develop` push 및 `DEV_DEPLOY_ENABLED=true`일 때만 기존 `dev` 환경을 사용해 배포한다. |
+| `.github/workflows/deploy-prod.yml` | `main` PR·push의 운영 검증. `main` push 및 `PROD_DEPLOY_ENABLED=true`일 때만 `production` 환경을 사용해 배포한다. |
+
+수동 실행은 이전과 같이 CI 전용이다. `main` ref는 운영 워크플로에서, 그 외 ref는 개발 워크플로에서 검증한다. 각 push·PR은 대상 워크플로 하나만 공통 CI를 호출하며, 배포 Job에만 OIDC 토큰 발급 권한이 있다. 운영 워크플로는 새 파일의 실행 번호가 처음부터 시작하므로 기존 EC2 순서 기록보다 높은 번호 구간을 사용한다.
+
 | 단계 | 동작 |
 | --- | --- |
 | Validate | `main` PR의 소스 브랜치는 `develop`이어야 한다. 기존 `develop` PR 브랜치 이름 정책은 유지한다. `main` PR은 대상 브랜치의 기준 SHA, push는 이전 main SHA와 비교해 기존 SQL·Java 마이그레이션 파일의 변경·삭제와 신규 버전 역전을 검사한다. |
@@ -26,7 +34,7 @@ Flyway는 패키지에 들어간 SQL·Java 마이그레이션을 실행한다. �
 | Environment `production` Variables | `PROD_INSTANCE_ID` | 운영 EC2 인스턴스 ID |
 | GitHub Secrets | 배포에 필요한 항목 없음 | AWS 자격증명은 OIDC로 발급한다. 애플리케이션 비밀은 운영 EC2에서 관리한다. |
 
-Settings → Environments에서 `production`을 만들고 배포 가능 브랜치를 `main` 하나로 지정한다. 저장소 플랜이 지원하면 required reviewers와 self-review 방지를 설정한다. 기존 branch protection에 `Check main PR source branch` 및 `Build and validate` 검사를 적용한다. OIDC trust policy의 audience는 `sts.amazonaws.com`, subject는 `repo:<OWNER>/<REPO>:environment:production`으로 제한한다. Actions 역할에 운영 버킷의 `deploy/prod/*` 업로드, 대상 EC2와 `AWS-RunShellScript`에 한정한 SSM 명령 실행 및 결과 조회를 부여한다. 개발의 `dev` 환경과 역할은 기존 설정을 사용한다. [GitHub 배포 환경 및 동시성](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments)
+Settings → Environments에서 `production`을 만들고 배포 가능 브랜치를 `main` 하나로 지정한다. 저장소 플랜이 지원하면 required reviewers와 self-review 방지를 설정한다. 기존 branch protection 또는 ruleset에 `Build and validate`가 필수 검사로 등록되어 있다면 분리 후 PR에서 실행된 `build / Build and validate` 검사로 바꾼다. `Check main PR source branch` 및 `Check develop PR branch name`의 각 대상 브랜치 요구는 유지한다. GitHub Settings → Rules 또는 Branches에서 현재 설정과 새 실행의 실제 검사 이름을 대조한다. OIDC trust policy의 audience는 `sts.amazonaws.com`, subject는 `repo:<OWNER>/<REPO>:environment:production`으로 제한한다. Actions 역할에 운영 버킷의 `deploy/prod/*` 업로드, 대상 EC2와 `AWS-RunShellScript`에 한정한 SSM 명령 실행 및 결과 조회를 부여한다. 개발의 `dev` 환경과 역할은 기존 설정을 사용한다. [GitHub 배포 환경 및 동시성](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments) · [재사용 워크플로 검사 이름](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/troubleshooting-rules)
 
 ## EC2와 RDS 준비 후 설정
 

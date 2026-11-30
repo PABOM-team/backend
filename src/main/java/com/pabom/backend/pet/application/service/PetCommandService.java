@@ -1,5 +1,6 @@
 package com.pabom.backend.pet.application.service;
 
+import com.pabom.backend.file.application.service.FileCleanupService;
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.careguideline.application.service.InitialRoutineCreationService;
 import com.pabom.backend.event.application.service.ServerEventRecorder;
@@ -34,6 +35,7 @@ public class PetCommandService {
 
     private final PetRepository petRepository;
     private final PetValidator validator;
+    private final FileCleanupService fileCleanup;
     private final Clock clock;
     private final SpeciesRepository speciesRepository;
     private final ServerEventRecorder serverEvents;
@@ -161,11 +163,17 @@ public class PetCommandService {
         if (command.sexCertainty().present()) {
             pet.updateSexCertainty(requireValue(command.sexCertainty().value()), now);
         }
+        Long previousPhotoId = pet.getPhotoFileId();
         if (command.photoFileId().present()) {
-            validator.validatePhoto(command.photoFileId().value(), userId);
-            pet.updatePhotoFileId(command.photoFileId().value(), now);
+            Long nextPhotoId = command.photoFileId().value();
+            fileCleanup.lockPreviousBeforeNewPhoto(previousPhotoId, nextPhotoId);
+            validator.validatePhoto(nextPhotoId, userId);
+            pet.updatePhotoFileId(nextPhotoId, now);
         }
         Pet saved = petRepository.save(pet);
+        if (previousPhotoId != null && !Objects.equals(previousPhotoId, saved.getPhotoFileId())) {
+            fileCleanup.registerReleasedFiles(List.of(previousPhotoId));
+        }
         if (!Objects.equals(previousLifeStageId, saved.getLifeStageId())) {
             initialRoutineCreationService.synchronizeForLifeStageChange(saved, now);
         }
