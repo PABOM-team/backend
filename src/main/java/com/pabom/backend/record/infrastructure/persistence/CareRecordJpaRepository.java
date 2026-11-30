@@ -1,8 +1,10 @@
 package com.pabom.backend.record.infrastructure.persistence;
 
+import com.pabom.backend.record.domain.entity.CareItem;
 import com.pabom.backend.record.domain.entity.CareRecord;
 import jakarta.persistence.LockModeType;
 import java.util.*;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import java.time.Instant;
@@ -10,6 +12,35 @@ import java.time.LocalDate;
 import com.pabom.backend.record.domain.type.RecordType;
 
 public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>, JpaSpecificationExecutor<CareRecord> {
+    // 목록과 집계가 같은 조인과 접근 조건을 사용해 무효 사진을 페이지 계산 전에 제외한다.
+    String ALBUM_FROM = """
+            from CareRecord r
+            join CareItem i on i.id = r.careItemId
+            join File f on f.id = r.photoFileId and f.ownerId = r.userId
+            join Pet p on p.id = r.petId and p.userId = r.userId
+            where r.userId = :userId and r.petId = :petId and r.deletedAt is null and p.deletedAt is null
+              and f.purpose = com.pabom.backend.file.domain.type.FilePurpose.RECORD_PHOTO
+              and f.status = com.pabom.backend.file.domain.type.FileStatus.TEMP
+              and (:allItems = true or i.id in :itemIds)
+            """;
+
+    @Query("select count(r) " + ALBUM_FROM)
+    long countAlbumPhotos(Long userId, Long petId, boolean allItems, List<Long> itemIds);
+
+    @Query("select r as record, i as item, f.storageKey as storageKey " + ALBUM_FROM + """
+            and (:cursorAt is null or r.occurredAt < :cursorAt
+                 or (r.occurredAt = :cursorAt and r.id < :cursorId))
+            order by r.occurredAt desc, r.id desc
+            """)
+    List<AlbumPhoto> findAlbumPhotos(Long userId, Long petId, boolean allItems, List<Long> itemIds,
+            Instant cursorAt, Long cursorId, Pageable page);
+
+    interface AlbumPhoto {
+        CareRecord getRecord();
+        CareItem getItem();
+        String getStorageKey();
+    }
+
     Optional<CareRecord> findByUserIdAndClientRequestId(Long userId, String clientRequestId);
     Optional<CareRecord> findByIdAndUserId(Long id, Long userId);
 

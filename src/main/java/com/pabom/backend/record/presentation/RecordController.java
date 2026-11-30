@@ -87,7 +87,7 @@ public class RecordController implements RecordControllerDocs {
         return ResponseEntity.ok(ApiResponseBody.success(service.restore(authUser.userId(), recordId), request));
     }
 
-    private void requireAuthentication(AuthUser user, HttpServletRequest request) {
+    static void requireAuthentication(AuthUser user, HttpServletRequest request) {
         if (user != null) return;
         Object code = request.getAttribute(JwtAuthenticationFilter.AUTH_ERROR_ATTRIBUTE);
         if (code instanceof BaseErrorCode errorCode) throw new BusinessException(errorCode);
