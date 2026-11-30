@@ -77,6 +77,186 @@ class RecordServiceIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {0, 3, 5, 7})
+    void albumSummaryCountsAndLimitsSignedPhotos(int count) {
+        var at = clock.instant().minusSeconds(3600);
+        for (int index = 0; index < count; index++) albumRecord("MEMO", at, albumFile(owner, FilePurpose.RECORD_PHOTO));
+        org.mockito.Mockito.clearInvocations(storage);
+
+        var summary = service.albumSummary(owner.getId(), pet.getId());
+        assertThat(summary.totalCount()).isEqualTo(count);
+        assertThat(summary.remainingCount()).isEqualTo(Math.max(0, count - 5));
+        assertThat(summary.items()).hasSize(Math.min(count, 5));
+        assertThat(summary.items()).extracting(AlbumSummaryResponse.Item::recordId)
+                .isSortedAccordingTo(Comparator.reverseOrder());
+        org.mockito.Mockito.verify(storage, org.mockito.Mockito.times(Math.min(count, 5)))
+                .createDownloadUrl(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(Duration.ofMinutes(10)));
+        org.mockito.Mockito.verifyNoMoreInteractions(storage);
+    }
+
+    @Test
+    void albumFiltersAndPaginatesTiedTimesWithoutSigningLookahead() throws Exception {
+        var at = clock.instant().minusSeconds(3600);
+        var memo = albumRecord("MEMO", at, albumFile(owner, FilePurpose.RECORD_PHOTO));
+        var weight = albumRecord("WEIGHT", at, albumFile(owner, FilePurpose.RECORD_PHOTO));
+        var latest = albumRecord("MEMO", at.plusSeconds(5), albumFile(owner, FilePurpose.RECORD_PHOTO));
+        albumRecord("MEMO", at.plusSeconds(10), null);
+        given(storage.createDownloadUrl(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(Duration.ofMinutes(10))))
+                .willReturn("https://example.com/photo");
+        org.mockito.Mockito.clearInvocations(storage);
+
+        var first = service.album(owner.getId(), pet.getId(), " memo,WEIGHT,memo, ", null, 1);
+        assertThat(first.totalCount()).isEqualTo(3);
+        assertThat(first.items()).extracting(AlbumResponse.Item::recordId).containsExactly(latest.getId());
+        assertThat(first.items().getFirst().photo().url()).isEqualTo("https://example.com/photo");
+        org.mockito.Mockito.verify(storage).createDownloadUrl(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(Duration.ofMinutes(10)));
+        var second = service.album(owner.getId(), pet.getId(), "MEMO,WEIGHT", first.nextCursor(), 1);
+        var last = service.album(owner.getId(), pet.getId(), "MEMO,WEIGHT", second.nextCursor(), 1);
+        assertThat(second.items()).extracting(AlbumResponse.Item::recordId).containsExactly(weight.getId());
+        assertThat(last.items()).extracting(AlbumResponse.Item::recordId).containsExactly(memo.getId());
+        assertThat(last.totalCount()).isEqualTo(3);
+        assertThat(last.nextCursor()).isNull();
+        assertThat(service.album(owner.getId(), pet.getId(), "MEMO", null, 50).totalCount()).isEqualTo(2);
+        org.mockito.Mockito.clearInvocations(storage);
+        assertThat(service.album(owner.getId(), pet.getId(), "FEEDING", null, 20).items()).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(storage);
+
+        mvc.perform(albumGet("", owner.getId()))
+                .andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.resultType").value("SUCCESS"))
+                .andExpect(jsonPath("$.success.data.totalCount").value(3))
+                .andExpect(jsonPath("$.meta.path").value(albumPath()));
+    }
+
+    @Test
+    void albumDefaultAndMaximumPageSizesAreApplied() throws Exception {
+        File file = albumFile(owner, FilePurpose.RECORD_PHOTO);
+        Instant at = clock.instant().minusSeconds(3600);
+        for (int index = 0; index < 51; index++) albumRecord("MEMO", at, file);
+        mvc.perform(albumGet("", owner.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.items.length()").value(20))
+                .andExpect(jsonPath("$.success.data.totalCount").value(51));
+        mvc.perform(albumGet("?size=50", owner.getId())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.items.length()").value(50))
+                .andExpect(jsonPath("$.success.data.nextCursor").isString());
+    }
+
+    @Test
+    void albumRejectsBadInputsAndPreservesJwtAndPetErrors() throws Exception {
+        for (String query : List.of("?size=0", "?size=51", "?size=bad", "?cursor=bad!", "?itemCodes=UNKNOWN", "?itemCodes=,,")) {
+            mvc.perform(albumGet(query, owner.getId())).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        }
+        var get = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(albumPath());
+        mvc.perform(get).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(albumPath() + "/summary")
+                .header("Authorization", "Bearer bad")).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(albumPath())
+                .header("Authorization", "Bearer " + tokens.issueAccessToken(owner.getId(),
+                        clock.instant().minus(Duration.ofDays(1))).value()))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("TOKEN_EXPIRED"));
+        mvc.perform(albumGet("", other.getId())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("PET_NOT_FOUND"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/pets/999999/album")
+                .header("Authorization", "Bearer " + tokens.issueAccessToken(owner.getId(), clock.instant()).value()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("PET_NOT_FOUND"));
+        petCommands.delete(owner.getId(), pet.getId());
+        mvc.perform(albumGet("/summary", owner.getId())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("PET_NOT_FOUND"));
+        String token = tokens.issueAccessToken(owner.getId(), clock.instant()).value();
+        owner.withdraw(clock.instant());
+        users.saveAndFlush(owner);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(albumPath())
+                .header("Authorization", "Bearer " + token)).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("USER_WITHDRAWN"));
+        org.mockito.Mockito.verifyNoInteractions(storage);
+    }
+
+    @Test
+    void albumExcludesInvalidFileReferencesAndReflectsRecordLifecycle() {
+        var at = clock.instant().minusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        File foreign = albumFile(other, FilePurpose.RECORD_PHOTO);
+        File wrongPurpose = albumFile(owner, FilePurpose.PET_PHOTO);
+        File deleted = albumFile(owner, FilePurpose.RECORD_PHOTO);
+        deleted.delete();
+        files.saveAndFlush(deleted);
+        albumRecord("MEMO", at, foreign);
+        albumRecord("MEMO", at, wrongPurpose);
+        albumRecord("MEMO", at, deleted);
+        transactions.executeWithoutResult(status -> pets.findById(pet.getId()).orElseThrow()
+                .updatePhotoFileId(wrongPurpose.getId(), at));
+        assertThat(service.albumSummary(owner.getId(), pet.getId()).totalCount()).isZero();
+        org.mockito.Mockito.verifyNoInteractions(storage);
+
+        File original = albumFile(owner, FilePurpose.RECORD_PHOTO);
+        File replacement = albumFile(owner, FilePurpose.RECORD_PHOTO);
+        Long id = service.create(owner.getId(), new CreateRecordRequest(UUID.randomUUID(), pet.getId(), "MEMO",
+                at.atOffset(ZoneOffset.UTC), TimePrecision.EXACT, null, null, null, "처음", original.getId(), null))
+                .record().id();
+        assertThat(service.album(owner.getId(), pet.getId(), null, null, 20).items().getFirst().photo().fileId())
+                .isEqualTo(original.getId());
+        var edit = new UpdateRecordRequest();
+        edit.setRevisionNo(1);
+        edit.setPhotoFileId(replacement.getId());
+        edit.setMemo("정정");
+        edit.setOccurredAt(at.plusSeconds(60).atOffset(ZoneOffset.UTC));
+        service.update(owner.getId(), id, edit);
+        var item = service.album(owner.getId(), pet.getId(), null, null, 20).items().getFirst();
+        assertThat(item.photo().fileId()).isEqualTo(replacement.getId());
+        assertThat(item.memo()).isEqualTo("정정");
+        assertThat(item.occurredAt().toInstant()).isEqualTo(at.plusSeconds(60).truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+        service.delete(owner.getId(), id);
+        assertThat(service.albumSummary(owner.getId(), pet.getId()).totalCount()).isZero();
+        service.restore(owner.getId(), id);
+        assertThat(service.albumSummary(owner.getId(), pet.getId()).totalCount()).isOne();
+        var removal = new UpdateRecordRequest();
+        removal.setRevisionNo(records.findById(id).orElseThrow().getRevisionNo());
+        removal.setPhotoFileId(null);
+        service.update(owner.getId(), id, removal);
+        assertThat(service.albumSummary(owner.getId(), pet.getId()).totalCount()).isZero();
+        org.mockito.Mockito.verify(storage, org.mockito.Mockito.never()).delete(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void albumSwaggerExposesBothRoutesAndResponseExamples() throws Exception {
+        var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v3/api-docs"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var paths = mapper.readTree(response.getContentAsByteArray()).path("paths");
+        for (String suffix : List.of("", "/summary")) {
+            var operation = paths.path("/api/v1/pets/{petId}/album" + suffix).path("get");
+            var responses = operation.path("responses");
+            assertThat(responses.path("200").path("content").path("application/json").path("examples").size()).isEqualTo(2);
+            assertThat(responses.path("401").path("content").path("application/json").path("examples").size()).isEqualTo(4);
+            assertThat(responses.has("400") && responses.has("404")).isTrue();
+            assertThat(operation.path("security").isEmpty()).isFalse();
+        }
+    }
+
+    private String albumPath() {
+        return "/api/v1/pets/" + pet.getId() + "/album";
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder albumGet(String suffix, Long userId) {
+        return org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(albumPath() + suffix)
+                .header("Authorization", "Bearer " + tokens.issueAccessToken(userId, clock.instant()).value());
+    }
+
+    private File albumFile(User user, FilePurpose purpose) {
+        return files.saveAndFlush(File.temporary(user.getId(), purpose, "image/png", 1, 1, 1,
+                "album/" + UUID.randomUUID(), clock.instant()));
+    }
+
+    private CareRecord albumRecord(String code, Instant occurredAt, File file) {
+        Long itemId = items.findByCodeAndActiveTrue(code).orElseThrow().getId();
+        return records.saveAndFlush(CareRecord.manual(owner.getId(), pet.getId(), itemId, null,
+                UUID.randomUUID().toString(), "album", occurredAt, TimePrecision.EXACT, null, null,
+                null, "메모", file == null ? null : file.getId(), clock.instant()));
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void writesFirstDurationAndReplaysWithoutOverwriting(boolean complete) throws Exception {
         String path = durationPath(complete);
