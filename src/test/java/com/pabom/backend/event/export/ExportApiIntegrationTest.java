@@ -34,6 +34,9 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -223,6 +226,105 @@ class ExportApiIntegrationTest {
         assertThat(csv("metrics", "Timing", false)).contains(",Timing,5,true,,0,");
         assertThat(csv("events", "Timing", false)).contains("2026-11-16T00:00:00+09:00",
                 "2026-11-16T00:00:05+09:00", ",EVAL,Timing,,true");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"180,true,false", "180,true,true", "181,false,true"})
+    void preservesFirstCompletedSetupAfterLaterRegistrations(int seconds, boolean withinGoal, boolean laterView)
+            throws Exception {
+        long member = user("m01-completed", "First");
+        Instant firstView = Instant.parse(START).plusSeconds(seconds);
+        add(EventType.TODAY_VIEWED, member, firstView.toString(), "{\"due_count\":1}");
+        add(EventType.PET_REGISTRATION_STARTED, member, START, "{}");
+        add(EventType.PET_REGISTRATION_STARTED, member, firstView.plusSeconds(10).toString(), "{}");
+        if (laterView) {
+            add(EventType.TODAY_VIEWED, member, firstView.plusSeconds(11).toString(), "{\"due_count\":1}");
+        }
+
+        assertThat(csv("metrics", "First", false).lines().skip(1))
+                .singleElement().asString().contains(",First," + seconds + "," + withinGoal + ",");
+    }
+
+    @Test
+    void excludesRepeatedStartOnlyFromM01EvenIfAnotherFlowCompletes() throws Exception {
+        long member = user("m01-reentry", "Reentry", "EVAL");
+        add(EventType.PET_REGISTRATION_STARTED, member, START, "{}");
+        add(EventType.TODAY_VIEWED, member, "2026-11-15T15:00:01Z", "{\"due_count\":0}");
+        add(EventType.PET_REGISTRATION_STARTED, member, "2026-11-15T15:00:02Z", "{}");
+        add(EventType.TODAY_VIEWED, member, "2026-11-15T15:00:03Z", "{\"due_count\":1}");
+        add(EventType.PET_REGISTRATION_STARTED, member, "2026-11-15T15:00:04Z", "{}");
+        add(EventType.TODAY_VIEWED, member, "2026-11-15T15:00:05Z", "{\"due_count\":1}");
+        add(EventType.TASK_COMPLETED, member, "2026-11-16T01:00:00Z", "{\"duration_ms\":3000}");
+        add(EventType.RECORD_CREATED_MANUAL, member, "2026-11-23T01:00:00Z", "{\"duration_ms\":5000}");
+        add(EventType.HISTORY_VIEWED, member, "2026-11-23T01:00:01Z", "{}");
+
+        assertThat(csv("metrics", "Reentry", false).lines().skip(1)).singleElement().asString()
+                .endsWith(",Reentry,,,4000,2,1,1,1,false,1,EVAL");
+        assertThat(csv("events", "Reentry", false).lines()).hasSize(10);
+    }
+
+    @Test
+    void usesOnlyTheFirstViewWithAValidPositiveDueCount() throws Exception {
+        long member = user("m01-due-count", "Due");
+        add(EventType.PET_REGISTRATION_STARTED, member, START, "{}");
+        Instant at = Instant.parse(START);
+        for (String props : List.of("{}", "{\"due_count\":null}", "{\"due_count\":0}",
+                "{\"due_count\":-1}", "{\"due_count\":\"3\"}", "{\"due_count\":1.5}", "{\"due_count\":2147483648}")) {
+            at = at.plusSeconds(1);
+            add(EventType.TODAY_VIEWED, member, at.toString(), props);
+        }
+        assertThat(csv("metrics", "Due", false).lines().skip(1)).singleElement().asString()
+                .endsWith(",Due,,,,0,,,,,0,GENERAL");
+        add(EventType.TODAY_VIEWED, member, at.plusSeconds(12).toString(), "{\"due_count\":1}");
+        assertThat(csv("metrics", "Due", false).lines().skip(1)).singleElement().asString()
+                .contains(",Due,19,true,");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void doesNotCountAdditionalRegistrationWhenFirstStartPredatesReport(boolean completedBeforeReport) throws Exception {
+        long returning = user("m01-returning", "Returning");
+        long newMember = user("m01-new", "New");
+        long onlyStart = user("m01-only-start", "StartOnly");
+        long onlyView = user("m01-only-view", "ViewOnly");
+        add(EventType.PET_REGISTRATION_STARTED, returning, "2026-11-15T14:58:00Z", "{}");
+        if (completedBeforeReport) {
+            add(EventType.TODAY_VIEWED, returning, "2026-11-15T14:58:59Z", "{\"due_count\":1}");
+        }
+        add(EventType.PET_REGISTRATION_STARTED, returning, START, "{}");
+        add(EventType.TODAY_VIEWED, returning, "2026-11-15T15:00:05Z", "{\"due_count\":1}");
+        add(EventType.PET_REGISTRATION_STARTED, newMember, START, "{}");
+        add(EventType.TODAY_VIEWED, newMember, "2026-11-15T15:00:10Z", "{\"due_count\":1}");
+        add(EventType.PET_REGISTRATION_STARTED, onlyStart, START, "{}");
+        add(EventType.TODAY_VIEWED, onlyView, "2026-11-15T15:00:20Z", "{\"due_count\":1}");
+
+        List<String> rows = csv("metrics", null, false).lines().skip(1).toList();
+        assertThat(rows).hasSize(4);
+        assertThat(rows.get(0)).endsWith(",Returning,,,,0,,,,,0,GENERAL");
+        assertThat(rows.get(1)).contains(",New,10,true,");
+        assertThat(rows.get(2)).endsWith(",StartOnly,,,,0,,,,,0,GENERAL");
+        assertThat(rows.get(3)).endsWith(",ViewOnly,,,,0,,,,,0,GENERAL");
+        assertThat(csv("events", "Returning", false).lines()).hasSize(3);
+    }
+
+    @Test
+    void treatsRetransmittedRegistrationEventAsOneStart() throws Exception {
+        long member = user("m01-retransmit", "Retry");
+        Instant at = Instant.parse(START);
+        UUID device = UUID.randomUUID();
+        UUID session = UUID.randomUUID();
+        var start = new EventBatch.Item(UUID.randomUUID(), "pet_registration_started",
+                at.atOffset(ZoneOffset.UTC), null, null);
+        var batch = new EventBatch(device, session, null, List.of(start));
+        var view = new EventBatch.Item(UUID.randomUUID(), "today_viewed",
+                at.plusSeconds(20).atOffset(ZoneOffset.UTC), null, mapper.createObjectNode().put("due_count", 1));
+
+        assertThat(collector.collect(batch, member, at).accepted()).isEqualTo(1);
+        assertThat(collector.collect(batch, member, at.plusSeconds(1)).duplicated()).isEqualTo(1);
+        assertThat(collector.collect(new EventBatch(device, session, null, List.of(view)),
+                member, at.plusSeconds(20)).accepted()).isEqualTo(1);
+        assertThat(csv("metrics", "Retry", false)).contains(",Retry,20,true,");
+        assertThat(csv("events", "Retry", false).lines()).hasSize(3);
     }
 
     @Test

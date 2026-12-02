@@ -54,7 +54,8 @@ public class ExportRepository {
                 : "CAST((e.props_json).\"duration_ms\" AS VARCHAR)";
         // 기간 내 회원 이벤트와 수행 시간의 순위를 DB에서 계산해 한 사람의 표본도 메모리에 모두 적재하지 않는다.
         String sql = """
-                SELECT user_id, test_cohort, account_type, event_code, source, occurred_at, today_props, samples,
+                SELECT user_id, test_cohort, account_type, event_code, source, occurred_at, today_props,
+                       registration_before_period, samples,
                        SUM(CASE WHEN duration_ms <= 10000 THEN 1 ELSE 0 END)
                            OVER (PARTITION BY user_id) AS within_limit,
                        AVG(CASE WHEN position_no BETWEEN FLOOR((samples + 1) / 2.0)
@@ -79,6 +80,11 @@ public class ExportRepository {
                             FROM (
                                 SELECT e.id, u.id AS user_id, u.test_cohort, u.account_type, e.event_code, e.source, e.occurred_at,
                                        CASE WHEN e.event_code = 'EV-08' THEN e.props_json END AS today_props,
+                                       CASE WHEN e.event_code = 'EV-04' AND e.source = 'CLIENT' THEN EXISTS (
+                                           SELECT 1 FROM events prior
+                                           WHERE prior.user_id = e.user_id AND prior.occurred_at < ?
+                                             AND prior.event_code = 'EV-04' AND prior.source = 'CLIENT'
+                                       ) ELSE FALSE END AS registration_before_period,
                                        CASE WHEN e.event_code IN ('EV-10', 'EV-12') AND e.source = 'SERVER'
                                             THEN %s END AS raw_duration
                                 FROM users u LEFT JOIN events e ON e.user_id = u.id
@@ -90,10 +96,14 @@ public class ExportRepository {
                 ) ranked
                 ORDER BY user_id, occurred_at, id
                 """.formatted(jsonDuration, filters.sql());
-        stream(sql, filters.parameters(), mysql, row -> consume.accept(new MetricEvent(
+        // 기간 전 이력은 M-01 최초 등록 확인에만 쓰고 집계 스트림에는 포함하지 않는다.
+        var parameters = new ArrayList<>(filters.parameters());
+        parameters.addFirst(query.start());
+        stream(sql, parameters, mysql, row -> consume.accept(new MetricEvent(
                 row.getLong("user_id"), row.getString("test_cohort"), row.getString("account_type"),
                 row.getString("event_code"), row.getString("source"), instant(row, "occurred_at", mysql), row.getString("today_props"),
-                row.getLong("samples"), row.getLong("within_limit"), row.getBigDecimal("median_ms"))));
+                row.getBoolean("registration_before_period"), row.getLong("samples"),
+                row.getLong("within_limit"), row.getBigDecimal("median_ms"))));
     }
 
     private boolean isMysql() {
@@ -162,5 +172,6 @@ public class ExportRepository {
                         String accountType, String cohort, String platform, boolean clockSkew) {}
 
     public record MetricEvent(long userId, String cohort, String accountType, String code, String source, Instant occurredAt,
-                              String todayProps, long samples, long withinLimit, BigDecimal medianMs) {}
+                              String todayProps, boolean registrationBeforePeriod, long samples, long withinLimit,
+                              BigDecimal medianMs) {}
 }

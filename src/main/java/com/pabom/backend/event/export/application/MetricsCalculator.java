@@ -24,7 +24,7 @@ final class MetricsCalculator {
     private final Set<LocalDate> weekOne = new HashSet<>();
     private final Set<LocalDate> weekTwo = new HashSet<>();
     private Instant registration;
-    private boolean ambiguousRegistration;
+    private boolean setupExcluded;
     private Duration setupDuration;
     private long historyViews;
 
@@ -55,14 +55,24 @@ final class MetricsCalculator {
     }
 
     private void acceptClient(MetricEvent event) {
-        if (EventType.PET_REGISTRATION_STARTED.code().equals(event.code())) {
-            ambiguousRegistration |= registration != null;
-            registration = event.occurredAt();
-        } else if (EventType.TODAY_VIEWED.code().equals(event.code()) && registration != null
-                && setupDuration == null && hasDueTask(event.todayProps())) {
-            setupDuration = Duration.between(registration, event.occurredAt());
-        } else if (EventType.HISTORY_VIEWED.code().equals(event.code())) {
+        if (EventType.HISTORY_VIEWED.code().equals(event.code())) {
             historyViews++;
+            return;
+        }
+        // 첫 사용 경험을 측정하므로 확정된 결과는 이후 추가 등록이나 오늘 화면 조회로 바꾸지 않는다.
+        if (setupDuration != null || setupExcluded) {
+            return;
+        }
+        if (EventType.PET_REGISTRATION_STARTED.code().equals(event.code())) {
+            // 완료 전 재진입은 연속된 첫 사용 흐름으로 볼 수 없다. 기간 전 시작 이력도 추가 등록을 최초로 세지 않게 한다.
+            if (registration != null || event.registrationBeforePeriod()) {
+                setupExcluded = true;
+            } else {
+                registration = event.occurredAt();
+            }
+        } else if (EventType.TODAY_VIEWED.code().equals(event.code()) && registration != null
+                && hasDueTask(event.todayProps())) {
+            setupDuration = Duration.between(registration, event.occurredAt());
         }
     }
 
@@ -79,7 +89,7 @@ final class MetricsCalculator {
     }
 
     Result result() {
-        Duration duration = MetricsPolicy.confirmedSetup(setupDuration, ambiguousRegistration);
+        Duration duration = setupDuration;
         BigDecimal seconds = duration == null ? null : BigDecimal.valueOf(duration.getSeconds())
                 .add(BigDecimal.valueOf(duration.getNano(), 9));
         BigDecimal ratio = first.samples() == 0 ? null : BigDecimal.valueOf(first.withinLimit())

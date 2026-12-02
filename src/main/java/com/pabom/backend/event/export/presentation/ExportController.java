@@ -51,8 +51,10 @@ public class ExportController {
                     기본 계정 유형은 GENERAL·EVAL입니다. TEAM·DEMO·TESTER_NONKEEPER는 includeExcluded=true가 필요합니다.
                     cohort와 accountType은 AND 조건입니다. 분류할 수 없는 과거 익명 이벤트는 필터 없는 events에만 포함합니다.
                     metrics는 기간 내 연결된 이벤트가 있는 사용자 및 활동이 없는 EVAL의 행도 반환합니다.
-                    M-01은 가입 여부와 무관하게 이미 동일 사용자에 연결된 단일 등록 시작만 계산합니다.
-                    M-01은 CLIENT EV-04·EV-08을 사용합니다. M-02는 SERVER EV-10·EV-12의 유효한 duration_ms를 사용합니다.
+                    M-01은 조회 기간 내 사용자 최초 CLIENT EV-04부터 유효한 due_count > 0의 첫 CLIENT EV-08까지를 계산합니다.
+                    기간 시작 전 EV-04가 있거나 측정 완료 전 EV-04가 반복되면 M-01은 빈 값입니다.
+                    최초 측정 완료 이후의 이벤트는 M-01에 영향을 주지 않습니다.
+                    M-02는 SERVER EV-10·EV-12의 유효한 duration_ms를 사용합니다.
                     M-03은 EVAL의 SERVER EV-10·EV-12 발생일을 from부터 7일 단위로 처음 두 주에서 집계합니다.
                     조회 범위에 포함되고 KST 기준 종료된 주차만 표시합니다. 두 주 모두 각 3일 이상이면 달성입니다.
                     """)

@@ -1,16 +1,10 @@
 package com.pabom.backend.event.export.application;
 
-import java.time.Duration;
 import java.time.LocalDate;
 
 final class MetricsPolicy {
 
     private MetricsPolicy() {}
-
-    static Duration confirmedSetup(Duration observed, boolean repeatedStart) {
-        // 반복 진입의 짝짓기 규칙이 정해지기 전에는 시작 이벤트가 유일한 경우만 계산한다.
-        return repeatedStart ? null : observed;
-    }
 
     static Integer reportWeek(ExportQuery query, LocalDate day) {
         // 평가 주차는 달력 요일과 독립적으로 운영자가 정한 조회 시작일에 맞춘다.
