@@ -35,7 +35,7 @@ public class SpeciesController {
 
     @GetMapping("/{speciesId}/care-standards")
     @Operation(summary = "종별 관리 가이드라인 조회",
-            description = "인증 없이 조회할 수 있습니다. Asia/Seoul 기준 현재 적용 가능한 최신 PUBLISHED 버전의 JUVENILE/ADULT 기준을 조회합니다. UNKNOWN은 JUVENILE 기준을 사용합니다. 같은 버전의 안내용 환경 기준을 environments로 반환하며 등록된 환경 행이 없으면 빈 배열입니다.")
+            description = "인증 없이 조회할 수 있습니다. Asia/Seoul 기준 현재 적용 가능한 최신 PUBLISHED 버전의 JUVENILE/ADULT 기준을 조회합니다. UNKNOWN은 JUVENILE 기준을 사용합니다. 같은 버전의 안내용 환경 기준을 environments로 반환하며 등록된 환경 행이 없으면 빈 배열입니다. evidenceLevel이 null인 경우에도 evidenceSourceLabel과 sourceRefs에서 원문 근거와 출처를 확인할 수 있습니다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "가이드라인 조회 성공",
                     content = @Content(mediaType = "application/json",

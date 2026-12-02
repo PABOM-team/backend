@@ -1,9 +1,16 @@
 package com.pabom.backend.careguideline.application.service;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
 import com.pabom.backend.careguideline.application.command.CareGuidelineImportFiles;
+import com.pabom.backend.careguideline.application.csv.Utf8CsvParser;
+import com.pabom.backend.careguideline.domain.error.CareGuidelineErrorCode;
+import com.pabom.backend.careguideline.presentation.response.ImportValidationIssue;
 import com.pabom.backend.careguideline.application.result.PetRoutineResult;
 import com.pabom.backend.careguideline.application.result.TodayEmptyReason;
 import com.pabom.backend.careguideline.application.result.TodayResult;
@@ -51,21 +58,28 @@ import com.pabom.backend.user.domain.repository.UserRepository;
 import com.pabom.backend.user.domain.type.UserRole;
 import com.pabom.backend.user.domain.type.UserStatus;
 import java.io.IOException;
+import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:pabom-guideline-pr2-test;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
@@ -73,6 +87,7 @@ import org.springframework.transaction.annotation.Transactional;
         "spring.flyway.enabled=true"
 })
 @ActiveProfiles("test")
+@AutoConfigureMockMvc
 @Import(CareGuidelinePr2IntegrationTest.FixedClockConfig.class)
 @Transactional
 class CareGuidelinePr2IntegrationTest {
@@ -97,14 +112,21 @@ class CareGuidelinePr2IntegrationTest {
     @Autowired LoginEventJpaRepository events;
     @Autowired RecordService recordService;
     @Autowired RoutineActionService routineActionService;
+    @Autowired EntityManager entityManager;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper mapper;
+    @Autowired Utf8CsvParser csvParser;
+    @Autowired FixedClockConfig clockConfig;
 
+    User admin;
     User owner;
     User other;
     Species leopard;
 
     @BeforeEach
     void setUp() throws Exception {
-        User admin = user("admin", UserRole.ADMIN);
+        admin = user("admin", UserRole.ADMIN);
         owner = user("owner", UserRole.USER);
         other = user("other", UserRole.USER);
         importService.importCsv(admin.getId(), "1.2", CareGuidelineImportMode.COMMIT,
@@ -123,6 +145,125 @@ class CareGuidelinePr2IntegrationTest {
         assertThat(result.lifeStages().getFirst().careItems())
                 .filteredOn(item -> item.careItemCode().equals("WEIGHT"))
                 .singleElement().extracting(item -> item.description()).isNotNull();
+    }
+
+    @Test
+    void publishesSixFileSuccessorToExistingV12AndPreservesExistingPetData() throws Exception {
+        String environmentFileName = "pabom_v1_2_environments_DRAFT.csv";
+        var legacyFiles = files();
+        var originalEnvironment = file("environments", environmentFileName);
+        var duplicate = new CareGuidelineImportFiles(legacyFiles.stages(), legacyFiles.items(), legacyFiles.standards(),
+                legacyFiles.stageThresholds(), legacyFiles.descriptions(), originalEnvironment);
+        assertThatThrownBy(() -> importService.importCsv(admin.getId(), "1.2", CareGuidelineImportMode.DRY_RUN,
+                true, LocalDate.of(2026, 11, 1), duplicate)).isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.errorCode()).isEqualTo(CareGuidelineErrorCode.GUIDELINE_VERSION_DUPLICATED));
+
+        PetResult pet = petCommandService.create(owner.getId(), command(UUID.randomUUID(), null, Certainty.UNKNOWN));
+        Map<String, Routine> petRoutines = routinesByCode(pet.id());
+        UpdateRoutineRequest customize = new UpdateRoutineRequest();
+        customize.setIntervalDays(5);
+        routineCommandService.update(owner.getId(), petRoutines.get("FEED").getId(), customize);
+        saveRecord(pet.id(), petRoutines.get("WATER"), NOW.minusSeconds(60), RecordType.DONE, null);
+        entityManager.flush();
+        entityManager.clear();
+
+        var beforeRoutines = jdbc.queryForList("SELECT * FROM routines WHERE pet_id = ? ORDER BY id", pet.id());
+        var beforeRecords = jdbc.queryForList("SELECT * FROM care_records WHERE pet_id = ? ORDER BY id", pet.id());
+        var beforeResponse = routineQueryService.get(owner.getId(), pet.id());
+        assertThat(beforeRoutines).isNotEmpty();
+        assertThat(beforeRecords).hasSize(1);
+        assertThat(beforeResponse).anyMatch(row -> "1.2".equals(row.guidelineVersion()))
+                .anyMatch(row -> row.cycleSource() == CycleSource.USER_CUSTOM && row.intervalDays() == 5);
+        assertThat(readSpeciesStandards(leopard.getId()).path("environments").isEmpty()).isTrue();
+
+        // 이 테스트의 고정 시각보다 하루 뒤에 게시한 뒤, 적용 버전 선택은 날짜를 넘긴 시계로 검증한다.
+        LocalDate effectiveFrom = LocalDate.of(2026, 11, 2);
+        var successor = new CareGuidelineImportFiles(legacyFiles.stages(), legacyFiles.items(),
+                relabel(legacyFiles.standards()), relabel(legacyFiles.stageThresholds()),
+                relabel(legacyFiles.descriptions()), relabel(originalEnvironment));
+        var dryRun = importService.importCsv(admin.getId(), "1.2-env", CareGuidelineImportMode.DRY_RUN,
+                true, effectiveFrom, successor);
+        assertThat(dryRun.persisted()).isFalse();
+        assertThat(dryRun.counts().environments()).isEqualTo(17);
+        assertThat(versions.findByVersionLabel("1.2-env")).isEmpty();
+        var committed = importService.importCsv(admin.getId(), "1.2-env", CareGuidelineImportMode.COMMIT,
+                true, effectiveFrom, successor);
+        assertThat(committed.counts()).isEqualTo(dryRun.counts());
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(readSpeciesStandards(leopard.getId()).path("guidelineVersion").asText()).isEqualTo("1.2");
+
+        clockConfig.setNow(NOW.plus(Duration.ofDays(1)));
+        try {
+            assertAllEnvironmentRowsMatchOriginal(originalEnvironment);
+            assertThat(routineQueryService.get(owner.getId(), pet.id())).isEqualTo(beforeResponse);
+            assertThat(jdbc.queryForList("SELECT * FROM routines WHERE pet_id = ? ORDER BY id", pet.id()))
+                    .isEqualTo(beforeRoutines);
+            assertThat(jdbc.queryForList("SELECT * FROM care_records WHERE pet_id = ? ORDER BY id", pet.id()))
+                    .isEqualTo(beforeRecords);
+        } finally {
+            clockConfig.setNow(NOW);
+        }
+    }
+
+    private JsonNode readSpeciesStandards(Long speciesId) throws Exception {
+        var response = mvc.perform(get("/api/v1/species/{speciesId}/care-standards", speciesId))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        return mapper.readTree(response.getContentAsByteArray()).at("/success/data");
+    }
+
+    private void assertAllEnvironmentRowsMatchOriginal(MockMultipartFile original) throws Exception {
+        List<ImportValidationIssue> issues = new ArrayList<>();
+        var table = csvParser.parse("environments", original, List.of("species_code", "environment_code",
+                "min_value", "max_value", "unit", "description", "evidence_source_label", "source_refs",
+                "guideline_version"), issues);
+        assertThat(issues).isEmpty();
+        assertThat(table.rows()).hasSize(17);
+        Map<String, JsonNode> bySpeciesAndCode = new HashMap<>();
+        for (Species entry : species.findAll()) {
+            JsonNode data = readSpeciesStandards(entry.getId());
+            assertThat(data.path("guidelineVersion").asText()).isEqualTo("1.2-env");
+            assertThat(data.path("lifeStages")).hasSize(3);
+            for (JsonNode row : data.path("environments")) {
+                assertThat(bySpeciesAndCode.put(entry.getCode() + "/" + row.path("environmentCode").asText(), row))
+                        .isNull();
+            }
+        }
+        assertThat(bySpeciesAndCode).hasSize(17);
+        for (var originalRow : table.rows()) {
+            String key = originalRow.get("species_code") + "/" + originalRow.get("environment_code");
+            JsonNode actual = bySpeciesAndCode.get(key);
+            assertThat(actual).as(key).isNotNull();
+            assertThat(actual.path("description").asText()).isEqualTo(originalRow.get("description"));
+            assertThat(actual.path("sourceRefs").asText()).isEqualTo(originalRow.get("source_refs"));
+            String label = originalRow.get("evidence_source_label");
+            assertThat(actual.path("evidenceSourceLabel").asText()).isEqualTo(label);
+            String level = switch (label) {
+                case "교재 확인" -> "TEXTBOOK";
+                case "팀 결정: B 우선" -> "TEAM_JUDGMENT";
+                default -> null;
+            };
+            assertThat(actual.path("evidenceLevel").asText(null)).isEqualTo(level);
+            String unit = originalRow.get("unit");
+            assertThat(actual.path("unit").asText(null)).isEqualTo(unit.isEmpty() ? null : unit);
+            assertRangeValue(actual.path("minValue"), originalRow.get("min_value"));
+            assertRangeValue(actual.path("maxValue"), originalRow.get("max_value"));
+        }
+    }
+
+    private void assertRangeValue(JsonNode actual, String source) {
+        if (source.isEmpty()) {
+            assertThat(actual.isNull()).isTrue();
+        } else {
+            assertThat(actual.isNumber()).isTrue();
+            assertThat(actual.decimalValue()).isEqualByComparingTo(new BigDecimal(source));
+        }
+    }
+
+    private MockMultipartFile relabel(MultipartFile original) throws IOException {
+        String source = new String(original.getBytes(), StandardCharsets.UTF_8);
+        return new MockMultipartFile(original.getName(), original.getOriginalFilename(), "text/csv",
+                source.replaceAll(",1\\.2(?=\\R|$)", ",1.2-env").getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -780,10 +921,23 @@ class CareGuidelinePr2IntegrationTest {
 
     @TestConfiguration
     static class FixedClockConfig {
+        private final java.util.concurrent.atomic.AtomicReference<Instant> now =
+                new java.util.concurrent.atomic.AtomicReference<>(NOW);
+
+        void setNow(Instant instant) {
+            now.set(instant);
+        }
+
         @Bean
         @Primary
         Clock fixedClock() {
-            return Clock.fixed(NOW, ZoneOffset.UTC);
+            return new Clock() {
+                @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+                @Override public Clock withZone(ZoneId zone) {
+                    return Clock.fixed(now.get(), zone);
+                }
+                @Override public Instant instant() { return now.get(); }
+            };
         }
     }
 }

@@ -23,12 +23,12 @@ API-92 `POST /api/v1/admin/care-standards/import`는 ADMIN Bearer 인증과 `mul
 
 | v1.2가 등록된 경우 | 처리 |
 |---|---|
-| 기존 v1.2에 환경만 추가 | 기존 버전 고유 정책에 따라 409 `GUIDELINE_VERSION_DUPLICATED`. 환경만 받는 요청은 필수 5개 파트가 필요하다. |
+| 기존 v1.2에 환경만 추가 | `environments`만 보내면 필수 파트 누락으로 400 `VALIDATION_FAILED`가 반환된다. 6개를 제출해도 `versionLabel=1.2`가 이미 등록돼 있으면 409 `GUIDELINE_VERSION_DUPLICATED`가 반환된다. |
 | 승인된 신규 버전에 전체 적재 | 원본을 보존하고 사본 6개를 준비한다. `standards`, `stageThresholds`, `descriptions`, `environments`의 `guideline_version`만 승인된 라벨로 맞춘다. 수치·문구를 검토한 뒤 Dry Run과 COMMIT을 수행한다. |
 
-`publish=false`가 기본이며 COMMIT으로 등록하면 DRAFT다. 현재 API에서 이미 등록한 DRAFT를 게시하는 경로는 없다. 게시할 파일은 **미등록 라벨에 동일한 게시 파라미터로 DRY_RUN 후, 승인 시 COMMIT**한다. `publish=true`에는 `effectiveFrom`이 필요하다. 환경을 포함하는 게시 요청에는 카탈로그 전체 종의 JUVENILE·ADULT 기준이 있어야 한다. API-11은 KST 기준 적용일이 지난 최신 PUBLISHED 버전을 사용한다. 게시 적용일은 기존 게시 버전과 겹치지 않도록 관리한다.
+`publish=false`가 기본이며 COMMIT으로 등록하면 DRAFT다. 현재 API에서 이미 등록한 DRAFT를 게시하는 경로는 없다. 게시할 파일은 **미등록 라벨에 동일한 게시 파라미터로 DRY_RUN 후, 승인 시 COMMIT**한다. `publish=true`에는 `effectiveFrom`이 필요하다. 환경을 포함하는 게시 요청에는 카탈로그 전체 종의 JUVENILE·ADULT 기준이 있어야 한다. API-11은 KST 기준 적용일이 지난 최신 PUBLISHED 버전을 사용한다. 이미 게시에 사용한 적용일은 400 `GUIDELINE_IMPORT_INVALID`로 반환하며 오류 위치는 `request.effectiveFrom`이다.
 
-공용 성장 단계와 관리 항목 메타데이터는 기존 5파일 적재 정책을 따른다. 환경 기준만 갱신할 때는 검토한 기존 5개 파일의 기준과 카탈로그 값을 그대로 사용한다. 환경 행은 개별 개체의 관리 루틴, 오늘 할 일, 관리 기록 생성과 무관하다.
+기존 루틴에 지정된 기준 버전과 일정, 과거 기록은 적재로 변경되지 않는다. 기준표 초기화나 개체 성장 단계 변경 등 사용자가 실행하는 기존 동작은 최신 적용 기준을 사용할 수 있다. 공용 성장 단계와 관리 항목 메타데이터는 DRAFT를 포함한 기존 5파일 적재에서도 갱신되며 모든 버전에 영향을 준다. 환경 기준만 갱신할 때는 검토한 기존 5개 파일의 기준과 카탈로그 값을 그대로 사용한다. 환경 행은 개별 개체의 관리 루틴, 오늘 할 일, 관리 기록 생성과 무관하다.
 
 ## 개발 서버 실행 예시
 

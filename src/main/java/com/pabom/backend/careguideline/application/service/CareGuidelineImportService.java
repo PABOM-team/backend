@@ -29,6 +29,7 @@ import lombok.RequiredArgsConstructor;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -78,15 +79,13 @@ public class CareGuidelineImportService {
     private final CareEnvironmentStandardJpaRepository environmentRepository;
     private final Clock clock;
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CareGuidelineImportResponse importCsv(Long userId, String versionLabel,
             CareGuidelineImportMode mode, boolean publish, LocalDate effectiveFrom,
             CareGuidelineImportFiles files) {
         requireAdmin(userId);
         String normalizedVersion = versionLabel;
-        if (normalizedVersion != null && versionRepository.existsByVersionLabel(normalizedVersion)) {
-            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_DUPLICATED);
-        }
+        requireNewVersion(normalizedVersion);
 
         List<ImportValidationIssue> issues = new ArrayList<>();
         if (normalizedVersion == null || normalizedVersion.isEmpty() || normalizedVersion.length() > 100) {
@@ -126,11 +125,6 @@ public class CareGuidelineImportService {
             environments = validateEnvironments(table, normalizedVersion, species, stagesBySpecies, issues);
             if (publish) {
                 validatePublishCoverage(stagesBySpecies, species.keySet(), issues);
-                if (effectiveFrom != null && versionRepository.existsByStatusAndEffectiveFrom(
-                        GuidelineVersionStatus.PUBLISHED, effectiveFrom)) {
-                    issues.add(issue("request", null, "effectiveFrom", "INVALID_VALUE",
-                            "같은 적용일에 게시된 가이드라인이 이미 있습니다."));
-                }
             }
         }
 
@@ -141,8 +135,22 @@ public class CareGuidelineImportService {
                     new CareGuidelineImportErrorDetails(counts, withOriginalFileNames(issues, files)));
         }
 
+        boolean dryRun = mode == CareGuidelineImportMode.DRY_RUN;
+        if (!dryRun) {
+            // 공용 카탈로그의 행으로 적재를 직렬화하고, 잠금 대기 중 커밋된 버전도 READ_COMMITTED로 확인한다.
+            stageRepository.lockJuvenileForGuidelineImport().orElseThrow();
+            requireNewVersion(normalizedVersion);
+        }
+        if (publish && versionRepository.existsByStatusAndEffectiveFrom(
+                GuidelineVersionStatus.PUBLISHED, effectiveFrom)) {
+            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_IMPORT_INVALID,
+                    new CareGuidelineImportErrorDetails(counts, List.of(
+                            issue("request", null, "effectiveFrom", "INVALID_VALUE",
+                                    "같은 적용일에 게시된 가이드라인이 이미 있습니다."))));
+        }
+
         GuidelineVersionStatus status = publish ? GuidelineVersionStatus.PUBLISHED : GuidelineVersionStatus.DRAFT;
-        if (mode == CareGuidelineImportMode.DRY_RUN) {
+        if (dryRun) {
             return new CareGuidelineImportResponse(normalizedVersion, mode, true, false, status, counts);
         }
 
@@ -174,6 +182,12 @@ public class CareGuidelineImportService {
                     row.unit(), row.description(), row.evidenceLevel(), row.sourceLabel(), row.sourceRefs())).toList());
         }
         return new CareGuidelineImportResponse(normalizedVersion, mode, true, true, status, counts);
+    }
+
+    private void requireNewVersion(String versionLabel) {
+        if (versionLabel != null && versionRepository.existsByVersionLabel(versionLabel)) {
+            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_DUPLICATED);
+        }
     }
 
     private CareGuidelineVersion saveVersion(String versionLabel, boolean publish, LocalDate effectiveFrom,

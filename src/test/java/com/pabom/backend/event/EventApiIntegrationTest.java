@@ -2,6 +2,8 @@ package com.pabom.backend.event;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.is;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -100,15 +102,18 @@ class EventApiIntegrationTest {
                 .map(type -> event(type.eventName(), now, null)).toArray(ObjectNode[]::new);
         var server = Arrays.stream(EventType.values()).filter(type -> type.source() == EventSource.SERVER)
                 .map(type -> event(type.eventName(), now, null)).toArray(ObjectNode[]::new);
-        int before = eventCount();
+        long before = lastEventId();
         send(batch(client), null).andExpect(status().isAccepted())
                 .andExpect(jsonPath(DATA + ".accepted").value(2))
-                .andExpect(jsonPath(DATA + ".rejected.length()").value(10));
+                .andExpect(jsonPath(DATA + ".rejected.length()").value(10))
+                .andExpect(jsonPath(DATA + ".rejected[*].reason",
+                        everyItem(is("UNKNOWN_EVENT"))));
         send(batch(server), null).andExpect(status().isAccepted())
                 .andExpect(jsonPath(DATA + ".accepted").value(0))
                 .andExpect(jsonPath(DATA + ".rejected.length()").value(12))
-                .andExpect(jsonPath(DATA + ".rejected[11].reason").value("UNKNOWN_EVENT"));
-        assertThat(eventCount()).isEqualTo(before + 2);
+                .andExpect(jsonPath(DATA + ".rejected[*].reason",
+                        everyItem(is("UNKNOWN_EVENT"))));
+        assertThat(eventCodesAfter(before)).containsExactlyInAnyOrder("EV-04", "EV-08");
     }
 
     @Test
@@ -117,20 +122,26 @@ class EventApiIntegrationTest {
         ObjectNode first = event("today_viewed", now, "{\"due_count\":2}");
         ObjectNode repeat = first.deepCopy();
         repeat.putObject("props").put("due_count", 9);
-        send(batch(first, repeat, event("page_viewed", now, null),
+        ObjectNode disabled = event("page_viewed", now, null);
+        send(batch(first, repeat, disabled,
                 event("today_viewed", now, "{\"due_count\":\"3\"}"),
-                event("today_viewed", now.minusSeconds(8 * 86400), null)), null)
+                event("today_viewed", now.minusSeconds(8 * 86400), null),
+                event("not_an_event", now, null)), null)
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath(DATA + ".accepted").value(1))
                 .andExpect(jsonPath(DATA + ".duplicated").value(1))
                 .andExpect(jsonPath(DATA + ".rejected[0].reason").value("UNKNOWN_EVENT"))
                 .andExpect(jsonPath(DATA + ".rejected[1].reason").value("INVALID_PROPS"))
-                .andExpect(jsonPath(DATA + ".rejected[2].reason").value("OUT_OF_RANGE"));
+                .andExpect(jsonPath(DATA + ".rejected[2].reason").value("OUT_OF_RANGE"))
+                .andExpect(jsonPath(DATA + ".rejected[3].reason").value("UNKNOWN_EVENT"));
 
-        send(batch(repeat, event("today_viewed", now, null)), null)
+        send(batch(repeat, event("today_viewed", now, null), disabled), null)
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath(DATA + ".accepted").value(1))
-                .andExpect(jsonPath(DATA + ".duplicated").value(1));
+                .andExpect(jsonPath(DATA + ".duplicated").value(1))
+                .andExpect(jsonPath(DATA + ".rejected[0].reason").value("UNKNOWN_EVENT"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM events WHERE event_uid = ?", Integer.class,
+                disabled.get("eventId").asText())).isZero();
         byte[] props = jdbc.queryForObject("SELECT props_json FROM events WHERE event_uid = ?", byte[].class,
                 first.get("eventId").asText());
         assertThat(mapper.readTree(props).path("due_count").intValue()).isEqualTo(2);
@@ -257,17 +268,21 @@ class EventApiIntegrationTest {
                 INSERT INTO events(event_uid, event_code, event_name, source, is_new_user, occurred_at, received_at)
                 VALUES (?, 'EV-02', 'login_succeeded', 'SERVER', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """, historicalUid.toString());
-        int before = eventCount();
+        long before = lastEventId();
         transactions.executeWithoutResult(status -> Arrays.stream(EventType.values())
                 .filter(type -> type.source() == EventSource.SERVER)
                 .forEach(type -> recorder.record(type, null, now, Map.of())));
-        assertThat(eventCount()).isEqualTo(before + 2);
+        assertThat(eventCodesAfter(before)).containsExactlyInAnyOrder("EV-10", "EV-12");
         assertThat(jdbc.queryForObject("SELECT event_code FROM events WHERE event_uid = ?", String.class,
                 historicalUid.toString())).isEqualTo("EV-02");
     }
 
-    private int eventCount() {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM events", Integer.class);
+    private long lastEventId() {
+        return jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM events", Long.class);
+    }
+
+    private List<String> eventCodesAfter(long id) {
+        return jdbc.queryForList("SELECT event_code FROM events WHERE id > ?", String.class, id);
     }
 
     private int serverCompletionCount() {
