@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
 import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
+import com.pabom.backend.event.application.dto.EventBatch;
+import com.pabom.backend.event.application.service.EventCollectionService;
 import com.pabom.backend.event.domain.entity.LoginEvent;
 import com.pabom.backend.event.domain.type.EventSource;
 import com.pabom.backend.event.domain.type.EventType;
@@ -22,7 +24,11 @@ import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepositor
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
 import java.io.StringWriter;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -63,10 +69,12 @@ class ExportApiIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
     @Autowired TransactionTemplate transactions;
+    @Autowired EventCollectionService collector;
 
     private long admin;
 
     @MockitoSpyBean ExportRepository exportRepository;
+    @MockitoSpyBean Clock clock;
 
     @DynamicPropertySource
     static void useDisposableMysqlWhenConfigured(DynamicPropertyRegistry registry) {
@@ -81,6 +89,8 @@ class ExportApiIntegrationTest {
 
     @BeforeEach
     void prepare() {
+        org.mockito.Mockito.doReturn(Clock.fixed(Instant.parse("2027-02-01T00:00:00Z"), ZoneId.of("Asia/Seoul")))
+                .when(clock).withZone(ZoneId.of("Asia/Seoul"));
         events.deleteAll();
         users.deleteAll();
         admin = user("admin", null);
@@ -112,8 +122,8 @@ class ExportApiIntegrationTest {
     @Test
     void exportsOrderedKstEventsAndExcludesTeamAndDemoByDefault() throws Exception {
         long member = user("member-private-id", "UT1");
-        long team = user("team-private-id", "TEAM");
-        long demo = user("demo-private-id", "DEMO");
+        long team = user("team-private-id", "TEAM", "TEAM");
+        long demo = user("demo-private-id", "DEMO", "DEMO");
         long removed = user("removed-private-id", "UT1");
         add(EventType.PAGE_VIEWED, member, "2026-11-15T14:59:59.999999Z", "{}");
         add(EventType.PAGE_VIEWED, member, START, "{\"screen_id\":\"SCR-H01\"}");
@@ -160,8 +170,9 @@ class ExportApiIntegrationTest {
 
     @Test
     void calculatesObservedMetricsAndLeavesUnresolvedValuesBlank() throws Exception {
-        long user = user("metric-member", "UT1");
+        long user = user("metric-member", "UT1", "EVAL");
         add(EventType.PET_REGISTRATION_STARTED, user, START, "{}");
+        add(EventType.TODAY_VIEWED, user, "2026-11-15T15:00:30Z", "{\"due_count\":null}");
         add(EventType.TODAY_VIEWED, user, "2026-11-15T15:01:00Z", "{\"due_count\":0}");
         add(EventType.TODAY_VIEWED, user, "2026-11-15T15:03:00Z", "{\"due_count\":1}");
         add(EventType.TASK_COMPLETED, user, "2026-11-16T00:00:00Z", "{\"duration_ms\":0}");
@@ -171,34 +182,120 @@ class ExportApiIntegrationTest {
         add(EventType.RECORD_CREATED_MANUAL, user, "2026-11-23T01:00:00Z", "{}");
         add(EventType.TASK_COMPLETED, user, "2026-11-24T00:00:00Z", "{\"duration_ms\":\"5\"}");
         add(EventType.TASK_COMPLETED, user, "2026-11-24T01:00:00Z", "{\"duration_ms\":-10}");
+        add(EventType.RECORD_CREATED_MANUAL, user, "2026-11-24T01:00:02Z", "{\"duration_ms\":600001}");
+        add(EventType.RECORD_CREATED_MANUAL, user, "2026-11-24T01:00:03Z", "{\"duration_ms\":5000.5}");
         add(EventType.HISTORY_VIEWED, user, "2026-11-24T01:00:00Z", "{}");
         add(EventType.HISTORY_VIEWED, user, "2026-11-24T01:00:01Z", "{}");
         add(EventType.RECORD_DETAIL_OPENED, user, "2026-11-24T01:00:02Z", "{}");
 
-        long ambiguous = user("ambiguous-member", "UT2");
+        long ambiguous = user("ambiguous-member", "UT2", "EVAL");
         add(EventType.PET_REGISTRATION_STARTED, ambiguous, START, "{}");
         add(EventType.PET_REGISTRATION_STARTED, ambiguous, "2026-11-15T15:00:01Z", "{}");
         add(EventType.TODAY_VIEWED, ambiguous, "2026-11-15T15:00:02Z", "{\"due_count\":1}");
         add(EventType.TASK_CHECK_OPENED, ambiguous, "2026-11-16T00:00:00Z", "{}");
         add(EventType.TASK_COMPLETED, ambiguous, "2026-11-16T00:00:01Z", "{}");
 
-        long other = user("anonymous-start-member", "UT3");
+        long other = user("anonymous-start-member", "UT3", "EVAL");
         add(EventType.PET_REGISTRATION_STARTED, null, START, "{}");
         add(EventType.TODAY_VIEWED, other, "2026-11-15T15:00:02Z", "{\"due_count\":1}");
         add(EventType.TASK_COMPLETED, other, "2026-11-16T00:00:01Z", "{\"duration_ms\":0}");
 
-        assertThat(csv("metrics", "UT1", false)).contains(",UT1,180,true,10000.5,4,0.5,2,2,,2");
-        assertThat(csv("metrics", "UT2", false)).contains(",UT2,,,,0,,1,0,,0");
-        assertThat(csv("metrics", "UT3", false)).contains(",UT3,,,0,1,1,1,0,,0");
+        assertThat(csv("metrics", "UT1", false)).contains(",UT1,180,true,10000.5,4,0.5,2,2,false,2,EVAL");
+        assertThat(csv("metrics", "UT2", false)).contains(",UT2,,,,0,,1,0,false,0,EVAL");
+        assertThat(csv("metrics", "UT3", false)).contains(",UT3,,,0,1,1,1,0,false,0,EVAL");
         assertThat(checked("metrics", FROM, "2026-11-18").andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString()).contains(",UT1,180,true,10000,3,0.666667,,,,0");
+    }
+
+    @Test
+    void usesCorrectedTimeForKstDateAndM01Ordering() throws Exception {
+        long eval = user("clock-skew", "Timing", "EVAL");
+        Instant midnight = Instant.parse(START);
+        var starts = new EventBatch.Item(UUID.randomUUID(), "pet_registration_started",
+                midnight.minusSeconds(172800).atOffset(ZoneOffset.UTC), null, null);
+        var view = new EventBatch.Item(UUID.randomUUID(), "today_viewed",
+                midnight.plusSeconds(86410).atOffset(ZoneOffset.UTC), null,
+                mapper.createObjectNode().put("due_count", 1));
+        assertThat(collector.collect(new EventBatch(UUID.randomUUID(), UUID.randomUUID(), null, List.of(starts)),
+                eval, midnight).accepted()).isEqualTo(1);
+        assertThat(collector.collect(new EventBatch(UUID.randomUUID(), UUID.randomUUID(), null, List.of(view)),
+                eval, midnight.plusSeconds(5)).accepted()).isEqualTo(1);
+        assertThat(csv("metrics", "Timing", false)).contains(",Timing,5,true,,0,");
+        assertThat(csv("events", "Timing", false)).contains("2026-11-16T00:00:00+09:00",
+                "2026-11-16T00:00:05+09:00", ",EVAL,Timing,,true");
+    }
+
+    @Test
+    void combinesAccountTypeAndCohortWithoutBypassingExclusions() throws Exception {
+        for (String type : List.of("GENERAL", "EVAL", "TEAM", "DEMO", "TESTER_NONKEEPER")) {
+            add(EventType.TODAY_VIEWED, user("account-" + type, "Group A", type), START, "{}");
+        }
+        add(EventType.TODAY_VIEWED, user("eval-b", "Group B", "EVAL"), START, "{}");
+        for (String export : List.of("events", "metrics")) {
+            assertThat(csv(export, "Group A", false).lines()).hasSize(3);
+            assertThat(csv(export, "Group A", true).lines()).hasSize(6);
+            assertThat(csv(export, "Group A", false, "EVAL").lines()).hasSize(2);
+            assertThat(csv(export, "Group A", false, "TESTER_NONKEEPER").lines()).hasSize(1);
+            assertThat(csv(export, "Group A", true, "TESTER_NONKEEPER").lines()).hasSize(2);
+            assertThat(csv(export, "Group C", false, "EVAL").lines()).hasSize(1);
+        }
+        mvc.perform(request("events", FROM, TO).param("accountType", "ADMIN").header("Authorization", token(admin)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    void evaluatesOnlyEvalAccountsIncludingParticipantsWithoutEventsAcrossNewYear() throws Exception {
+        long meets = user("meets", "Beta", "EVAL");
+        long partial = user("partial", "Beta", "EVAL");
+        user("none", "Beta", "EVAL");
+        user("other-group", "Other", "EVAL");
+        long general = user("general", "Beta", "GENERAL");
+        long withdrawn = user("withdrawn", "Beta", "EVAL");
+        jdbc.update("UPDATE users SET status = 'WITHDRAWN' WHERE id = ?", withdrawn);
+        LocalDate from = LocalDate.parse("2026-12-28");
+        String to = "2027-01-10";
+        var kst = ZoneId.of("Asia/Seoul");
+        for (int day : List.of(0, 1, 6, 7, 8, 13)) {
+            Instant at = from.plusDays(day).atStartOfDay(kst).toInstant();
+            add(EventType.RECORD_CREATED_MANUAL, meets, at.toString(), "{\"duration_ms\":null}");
+            add(EventType.TASK_COMPLETED, meets, at.plusSeconds(2).toString(), "{}");
+            add(EventType.TASK_COMPLETED, general, at.toString(), "{}");
+            if (day < 7) {
+                add(EventType.TASK_COMPLETED, partial, at.toString(), "{}");
+            }
+        }
+        add(EventType.TASK_COMPLETED, meets, from.atStartOfDay(kst).toInstant().minusSeconds(1).toString(), "{}");
+        add(EventType.TASK_COMPLETED, meets, from.plusDays(14).atStartOfDay(kst).toInstant().toString(), "{}");
+        var query = request("metrics", from.toString(), to).param("cohort", "Beta")
+                .header("Authorization", token(admin));
+        String completed = mvc.perform(query).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(completed.lines()).hasSize(5);
+        assertThat(completed).contains(",Beta,,,,0,,3,3,true,0,EVAL", ",Beta,,,,0,,3,0,false,0,EVAL",
+                ",Beta,,,,0,,0,0,false,0,EVAL", ",Beta,,,,0,,,,,0,GENERAL");
+
+        org.mockito.Mockito.doReturn(Clock.fixed(Instant.parse("2027-01-10T14:59:59Z"), kst))
+                .when(clock).withZone(kst);
+        String ongoing = mvc.perform(query).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(ongoing).contains(",Beta,,,,0,,3,,,0,EVAL", ",Beta,,,,0,,0,,,0,EVAL")
+                .doesNotContain(",true,", ",false,");
+        org.mockito.Mockito.doReturn(Clock.fixed(Instant.parse("2027-01-10T15:00:00Z"), kst))
+                .when(clock).withZone(kst);
+        assertThat(mvc.perform(query).andExpect(status().isOk()).andReturn().getResponse().getContentAsString())
+                .isEqualTo(completed);
+
+        var shortQuery = request("metrics", from.toString(), "2027-01-03").param("accountType", "EVAL")
+                .param("cohort", "Beta").header("Authorization", token(admin));
+        String shortReport = mvc.perform(shortQuery).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(shortReport.lines()).hasSize(4);
+        assertThat(shortReport).contains(",Beta,,,,0,,3,,,0,EVAL", ",Beta,,,,0,,0,,,0,EVAL");
     }
 
     @Test
     void returnsJsonWithoutPartialCsvWhenQueryFailsAfterWritingManyRows() throws Exception {
         Instant at = Instant.parse(START);
         Event row = new Event(UUID.randomUUID().toString(), "page_viewed", "CLIENT", null, null,
-                null, null, "{}", at, at);
+                null, null, "{}", at, at, null, null, null, false);
         doAnswer(invocation -> {
             Consumer<Event> writeRow = invocation.getArgument(1);
             for (int i = 0; i < 500; i++) {
@@ -239,9 +336,13 @@ class ExportApiIntegrationTest {
     }
 
     private long user(String providerId, String cohort) {
+        return user(providerId, cohort, "GENERAL");
+    }
+
+    private long user(String providerId, String cohort, String accountType) {
         long id = users.saveAndFlush(User.pending(OAuthProvider.GOOGLE, providerId,
                 "nickname-fixture", Instant.now())).getId();
-        jdbc.update("UPDATE users SET test_cohort = ? WHERE id = ?", cohort, id);
+        jdbc.update("UPDATE users SET test_cohort = ?, account_type = ? WHERE id = ?", cohort, accountType, id);
         return id;
     }
 
@@ -256,7 +357,14 @@ class ExportApiIntegrationTest {
     }
 
     private String csv(String type, String cohort, boolean includeExcluded) throws Exception {
+        return csv(type, cohort, includeExcluded, null);
+    }
+
+    private String csv(String type, String cohort, boolean includeExcluded, String accountType) throws Exception {
         var request = request(type, FROM, TO).param("includeExcluded", Boolean.toString(includeExcluded));
+        if (accountType != null) {
+            request.param("accountType", accountType);
+        }
         if (cohort != null) {
             request.param("cohort", cohort);
         }

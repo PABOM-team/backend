@@ -2,17 +2,20 @@ package com.pabom.backend.event.export.application;
 
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.user.domain.type.AccountType;
 import java.time.LocalDate;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 
-public record ExportQuery(Type type, LocalDate from, LocalDate to, String cohort, boolean includeExcluded) {
+public record ExportQuery(Type type, LocalDate from, LocalDate to, String cohort, boolean includeExcluded,
+                          AccountType accountType) {
 
     public static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
-    public static ExportQuery parse(String type, String from, String to, String cohort, String includeExcluded) {
+    public static ExportQuery parse(String type, String from, String to, String cohort, String includeExcluded,
+                                    String accountType) {
         Type exportType = switch (type) {
             case "events" -> Type.EVENTS;
             case "metrics" -> Type.METRICS;
@@ -31,7 +34,12 @@ public record ExportQuery(Type type, LocalDate from, LocalDate to, String cohort
         if (cohort != null && (cohort.isBlank() || cohort.length() > 100)) {
             throw invalid();
         }
-        return new ExportQuery(exportType, start, end, cohort, include);
+        try {
+            return new ExportQuery(exportType, start, end, cohort, include,
+                    accountType == null ? null : AccountType.valueOf(accountType));
+        } catch (IllegalArgumentException exception) {
+            throw invalid();
+        }
     }
 
     private static LocalDate date(String value) {

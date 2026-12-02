@@ -34,6 +34,7 @@ import com.pabom.backend.record.presentation.response.*;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
 import java.math.BigDecimal;
+import java.security.MessageDigest;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -58,7 +59,8 @@ class RecordServiceIntegrationTest {
     @Autowired CareRecordRevisionJpaRepository revisions; @Autowired RoutineJpaRepository routines;
     @Autowired CareItemJpaRepository items; @Autowired PetJpaRepository pets; @Autowired FileJpaRepository files;
     @Autowired UserJpaRepository users; @Autowired LoginEventJpaRepository events;
-    @Autowired ObjectMapper mapper; @Autowired JdbcTemplate jdbc; @Autowired Clock clock;
+    @Autowired ObjectMapper mapper; @Autowired JdbcTemplate jdbc;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean Clock clock;
     @Autowired EntityManager entityManager;
     @Autowired MockMvc mvc;
     @Autowired ServiceTokenProvider tokens;
@@ -284,7 +286,7 @@ class RecordServiceIntegrationTest {
         String path = durationPath(complete);
         int success = complete ? 200 : 201;
         String field = durationField(complete);
-        long max = complete ? Long.MAX_VALUE : 600_000;
+        long max = 600_000;
         ObjectNode legacy = durationBody(complete, 4);
         sendDuration(path, legacy).andExpect(status().is(success));
         if (complete) {
@@ -295,8 +297,8 @@ class RecordServiceIntegrationTest {
         sendDuration(path, durationBody(complete, 1).put(field, max)).andExpect(status().is(success));
         var props = durationProps(complete);
         assertThat(props).hasSize(4);
-        assertThat(props.get(0).has("duration_ms")).isFalse();
-        assertThat(props.get(1).has("duration_ms")).isFalse();
+        assertThat(props.get(0).path("duration_ms").isNull()).isTrue();
+        assertThat(props.get(1).path("duration_ms").isNull()).isTrue();
         assertThat(props.get(2).path("duration_ms").isIntegralNumber()).isTrue();
         assertThat(props.get(2).path("duration_ms").longValue()).isZero();
         assertThat(props.get(3).path("duration_ms").longValue()).isEqualTo(max);
@@ -304,27 +306,93 @@ class RecordServiceIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void rejectsInvalidDurationAndFailedRecordWithoutEvent(boolean complete) throws Exception {
+    void ignoresInvalidDurationButRetainsBusinessValidation(boolean complete) throws Exception {
         String path = durationPath(complete);
-        ObjectNode body = durationBody(complete, 1);
         String field = durationField(complete);
-        List<String> invalidValues = complete
-                ? List.of("-1", "1.5", "1.0", "\"7000\"", "9223372036854775808", "true", "{}", "[]")
-                : List.of("-1", "600001", "2147483648", "\"invalid\"", "true", "{}", "[]");
-        for (String invalid : invalidValues) {
-            body.set(field, mapper.readTree(invalid));
-            sendDuration(path, body).andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        List<String> invalidValues = List.of("-1", "600001", "1.5", "1.0", "\"7000\"",
+                "9223372036854775808", "true", "{}", "[]");
+        for (int index = 0; index < invalidValues.size(); index++) {
+            ObjectNode body = durationBody(complete, index + 1);
+            body.set(field, mapper.readTree(invalidValues.get(index)));
+            sendDuration(path, body).andExpect(status().is(complete ? 200 : 201));
         }
-        body.put(field, 7000);
+        assertThat(records.count()).isEqualTo(invalidValues.size());
+        assertThat(durationProps(complete)).hasSize(invalidValues.size())
+                .allSatisfy(props -> assertThat(props.path("duration_ms").isNull()).isTrue());
+
+        ObjectNode failed = durationBody(complete, 1).put(field, -1);
+        ObjectNode missingRequestId = failed.deepCopy();
+        missingRequestId.remove("clientRequestId");
+        sendDuration(path, missingRequestId).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
         if (complete) {
             path = "/api/v1/routines/999999/complete";
         } else {
-            body.put("petId", 999999);
+            failed.put("petId", 999999);
         }
-        sendDuration(path, body).andExpect(status().isNotFound());
-        assertThat(records.count()).isZero();
-        assertThat(durationProps(complete)).isEmpty();
+        sendDuration(path, failed).andExpect(status().isNotFound());
+        assertThat(records.count()).isEqualTo(invalidValues.size());
+        assertThat(durationProps(complete)).hasSize(invalidValues.size());
+    }
+
+    @Test
+    void prefersStandardDurationRegardlessOfJsonOrderAndHonorsExplicitNull() throws Exception {
+        String path = durationPath(true);
+        sendDuration(path, durationBody(true, 3).put("uxDurationMs", 101).put("durationMs", 202))
+                .andExpect(status().isOk());
+        sendDuration(path, durationBody(true, 2).put("durationMs", 202).put("uxDurationMs", 303))
+                .andExpect(status().isOk());
+        sendDuration(path, durationBody(true, 1).put("durationMs", 202).putNull("uxDurationMs"))
+                .andExpect(status().isOk());
+        var props = durationProps(true);
+        assertThat(props).hasSize(3);
+        assertThat(props.get(0).path("duration_ms").intValue()).isEqualTo(101);
+        assertThat(props.get(1).path("duration_ms").intValue()).isEqualTo(303);
+        assertThat(props.get(2).path("duration_ms").isNull()).isTrue();
+    }
+
+    @Test
+    void preservesPreviousManualRecordHashForCoercedDurationReplay() throws Exception {
+        ObjectNode original = durationBody(false, 1).put("uxDurationMs", 7000);
+        sendDuration(durationPath(false), original).andExpect(status().isCreated());
+
+        // 이전 DTO의 필드 순서와 기본값으로 해시를 별도로 만들어 DB에 이미 저장된 요청과 같은지 검증한다.
+        ObjectNode before = mapper.createObjectNode();
+        before.set("clientRequestId", original.get("clientRequestId"));
+        before.set("petId", original.get("petId"));
+        before.set("itemCode", original.get("itemCode"));
+        before.set("occurredAt", mapper.valueToTree(mapper.treeToValue(original.get("occurredAt"), OffsetDateTime.class)));
+        before.putNull("timePrecision");
+        before.set("outcome", original.get("outcome"));
+        before.putNull("valueNum").putNull("detail").putNull("memo").putNull("photoFileId").put("uxDurationMs", 7000);
+        String oldHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(mapper.writeValueAsBytes(before)));
+        assertThat(jdbc.queryForObject("SELECT request_hash FROM care_records WHERE client_request_id = ?",
+                String.class, original.path("clientRequestId").asText())).isEqualTo(oldHash);
+
+        // 과거에는 숫자 문자열도 같은 Integer로 변환하여 승인했다.
+        sendDuration(durationPath(false), original.put("uxDurationMs", "7000")).andExpect(status().isCreated());
+        assertThat(durationProps(false)).singleElement()
+                .satisfies(props -> assertThat(props.path("duration_ms").intValue()).isEqualTo(7000));
+    }
+
+    @Test
+    void marksBackdatedOnlyWhenOccurrencePrecedesStorageByMoreThanAnHour() throws Exception {
+        Instant now = Instant.parse("2026-12-31T15:10:00Z");
+        org.mockito.Mockito.doReturn(now).when(clock).instant();
+        for (long seconds : List.of(600L, 3600L, 3601L, 1200L)) {
+            sendDuration(durationPath(false), durationBody(false, 1)
+                    .put("occurredAt", now.minusSeconds(seconds).atOffset(ZoneOffset.ofHours(9)).toString()))
+                    .andExpect(status().isCreated());
+        }
+        Instant sameDayNow = Instant.parse("2027-01-01T03:00:00Z");
+        org.mockito.Mockito.doReturn(sameDayNow).when(clock).instant();
+        sendDuration(durationPath(false), durationBody(false, 1)
+                .put("occurredAt", sameDayNow.minusSeconds(7200).atOffset(ZoneOffset.ofHours(9)).toString()))
+                .andExpect(status().isCreated());
+
+        assertThat(durationProps(false)).extracting(props -> props.path("backdated").booleanValue())
+                .containsExactly(false, false, true, false, true);
     }
 
     @ParameterizedTest
@@ -371,7 +439,7 @@ class RecordServiceIntegrationTest {
     }
 
     private ResultActions sendDuration(String path, ObjectNode body) throws Exception {
-        String token = tokens.issueAccessToken(owner.getId(), clock.instant()).value();
+        String token = tokens.issueAccessToken(owner.getId(), Instant.now()).value();
         return mvc.perform(post(path).contentType("application/json")
                 .header("Authorization", "Bearer " + token).content(body.toString()));
     }

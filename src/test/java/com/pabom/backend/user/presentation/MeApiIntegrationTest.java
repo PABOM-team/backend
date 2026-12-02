@@ -1,7 +1,9 @@
 package com.pabom.backend.user.presentation;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -11,6 +13,7 @@ import com.pabom.backend.auth.infrastructure.token.JwtFactory;
 import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
 import com.pabom.backend.auth.infrastructure.token.TokenType;
 import com.pabom.backend.user.domain.aggregate.User;
+import com.pabom.backend.user.domain.type.AccountType;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
 import java.time.Clock;
 import java.time.Instant;
@@ -58,6 +61,26 @@ class MeApiIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error.code").value("USER_WITHDRAWN"));
+    }
+
+    @Test
+    void exposesNoAccountTypeMutationForAnAuthenticatedUser() throws Exception {
+        Instant now = clock.instant();
+        User user = users.saveAndFlush(User.pending(OAuthProvider.GOOGLE, "type-mutation", "테스트", now));
+        String accessToken = tokens.issueAccessToken(user.getId(), now).value();
+
+        mockMvc.perform(patch("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"accountType":"EVAL","account_type":"EVAL","test_cohort":"BETA_2","role":"ADMIN"}
+                                """))
+                .andExpect(result -> assertThat(result.getResolvedException())
+                        .isInstanceOf(org.springframework.web.HttpRequestMethodNotSupportedException.class));
+        assertThat(users.findById(user.getId()).orElseThrow().getAccountType()).isEqualTo(AccountType.GENERAL);
+        mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
+                .andExpect(jsonPath("$.success.data.role").value("USER"))
+                .andExpect(jsonPath("$.success.data.accountType").doesNotExist());
     }
 
     @Test

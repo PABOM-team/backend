@@ -2,6 +2,7 @@ package com.pabom.backend.event.domain.entity;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.pabom.backend.event.domain.type.EventPlatform;
 import com.pabom.backend.event.domain.type.EventSource;
 import com.pabom.backend.event.domain.type.EventType;
 import jakarta.persistence.Column;
@@ -72,6 +73,14 @@ public class LoginEvent {
     @Column(name = "received_at", nullable = false)
     private Instant receivedAt;
 
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 10)
+    private EventPlatform platform;
+
+    @Column(name = "clock_skew", nullable = false)
+    private boolean clockSkew;
+
     protected LoginEvent() {
     }
 
@@ -102,13 +111,23 @@ public class LoginEvent {
 
     public static LoginEvent client(EventType type, UUID uid, Long userId, Instant occurredAt,
                                     Instant receivedAt, UUID deviceId, UUID sessionId,
-                                    String screenId, String appVersion, JsonNode props) {
+                                    String screenId, String appVersion, EventPlatform platform,
+                                    boolean clockSkew, JsonNode props) {
         LoginEvent event = new LoginEvent(type, uid, userId, occurredAt, receivedAt, props, false);
         event.deviceId = deviceId.toString();
         event.sessionId = sessionId.toString();
         event.screenId = screenId;
         event.appVersion = appVersion;
+        event.platform = platform;
+        event.clockSkew = clockSkew;
         return event;
+    }
+
+    public static LoginEvent client(EventType type, UUID uid, Long userId, Instant occurredAt,
+                                    Instant receivedAt, UUID deviceId, UUID sessionId,
+                                    String screenId, String appVersion, JsonNode props) {
+        return client(type, uid, userId, occurredAt, receivedAt, deviceId, sessionId,
+                screenId, appVersion, null, false, props);
     }
 
     public String getEventCode() {

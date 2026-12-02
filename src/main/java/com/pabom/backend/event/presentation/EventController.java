@@ -12,9 +12,12 @@ import com.pabom.backend.event.application.dto.EventBatchResult;
 import com.pabom.backend.event.application.service.EventCollectionService;
 import com.pabom.backend.event.domain.error.EventErrorCode;
 import com.pabom.backend.event.domain.policy.EventValidationPolicy;
+import com.pabom.backend.event.domain.type.EventPlatform;
+import com.pabom.backend.global.error.BaseErrorCode;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.global.response.ApiResponseBody;
 import com.pabom.backend.global.security.AuthUser;
+import com.pabom.backend.global.security.JwtAuthenticationFilter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -75,6 +78,13 @@ public class EventController {
             }))
     @ApiResponse(responseCode = "400", description = "요청 구조 검증 실패",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, examples = @ExampleObject(value = INVALID)))
+    @ApiResponse(responseCode = "401", description = "인증 실패",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, examples = {
+                    @ExampleObject(name = "AUTH_REQUIRED", value = AUTH_REQUIRED),
+                    @ExampleObject(name = "TOKEN_INVALID", value = TOKEN_INVALID),
+                    @ExampleObject(name = "TOKEN_EXPIRED", value = TOKEN_EXPIRED),
+                    @ExampleObject(name = "USER_WITHDRAWN", value = USER_WITHDRAWN)
+            }))
     @ApiResponse(responseCode = "413", description = "이벤트 수 또는 본문 크기 초과",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, examples = @ExampleObject(value = TOO_LARGE)))
     @ApiResponse(responseCode = "429", description = "요청 횟수 제한 초과",
@@ -83,10 +93,14 @@ public class EventController {
             produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponseBody<EventBatchResult>> collect(
             @AuthenticationPrincipal AuthUser user, HttpServletRequest request) {
+        if (user == null) {
+            Object error = request.getAttribute(JwtAuthenticationFilter.AUTH_ERROR_ATTRIBUTE);
+            throw new BusinessException(error instanceof BaseErrorCode code ? code : AuthErrorCode.AUTH_REQUIRED);
+        }
         Instant receivedAt = clock.instant();
         EventBatch batch = readBatch(request);
         return ResponseEntity.accepted().body(ApiResponseBody.success(
-                service.collect(batch, user == null ? null : user.userId(), receivedAt), request));
+                service.collect(batch, user.userId(), receivedAt), request));
     }
 
     private EventBatch readBatch(HttpServletRequest request) {
@@ -132,7 +146,19 @@ public class EventController {
             items.add(new EventBatch.Item(uuid(event, "eventId"), text(event, "name", true),
                     date(event), screenId, event.get("props")));
         }
-        return new EventBatch(deviceId, sessionId, appVersion, items);
+        return new EventBatch(deviceId, sessionId, appVersion, platform(body), items);
+    }
+
+    private EventPlatform platform(JsonNode body) {
+        String value = text(body, "platform", false);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return EventPlatform.valueOf(value);
+        } catch (IllegalArgumentException exception) {
+            throw invalid();
+        }
     }
 
     private UUID uuid(JsonNode node, String field) {

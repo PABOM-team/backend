@@ -1,62 +1,76 @@
 package com.pabom.backend.event.domain.policy;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.pabom.backend.event.domain.type.EventType;
-import com.pabom.backend.record.infrastructure.persistence.CareItemJpaRepository;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Set;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.Locale;
 import java.util.regex.Pattern;
-import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Component;
 
-@Component
-@RequiredArgsConstructor
-public class EventValidationPolicy {
+public final class EventValidationPolicy {
 
     private static final Pattern SCREEN = Pattern.compile("SCR-[A-Za-z0-9][A-Za-z0-9_-]{0,95}");
-    private static final Set<String> PET_ENTRIES = Set.of("welcome", "pets", "handover", "today_empty");
+    private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
 
-    private final CareItemJpaRepository careItems;
+    private EventValidationPolicy() {}
 
     public static boolean isScreen(String value) {
         return SCREEN.matcher(value).matches();
     }
 
-    public boolean acceptsProps(EventType type, JsonNode props) {
+    public static JsonNode sanitize(EventType type, JsonNode props) {
         if (props == null || props.isNull()) {
-            return true;
+            if (type != EventType.TODAY_VIEWED) {
+                return null;
+            }
+            props = JsonNodeFactory.instance.objectNode();
         }
-        if (!props.isObject()) {
-            return false;
+        // 허용 키만 새 객체에 복사해 잘못 전송한 이름, 메모 및 중첩 개인정보가 남지 않게 한다.
+        var clean = JsonNodeFactory.instance.objectNode();
+        if (type == EventType.PET_REGISTRATION_STARTED && props.has("entry")) {
+            clean.put("entry", entry(props.get("entry")));
         }
-        // 이벤트별 키와 값의 허용 목록을 적용해 자유 입력이나 미확정 속성이 저장되지 않게 한다.
-        for (var field : props.properties()) {
-            var kind = type.clientProps().get(field.getKey());
-            if (kind == null || !acceptsValue(kind, field.getValue())) {
-                return false;
+        if (type == EventType.TODAY_VIEWED) {
+            for (var field : type.clientProps().entrySet()) {
+                String key = field.getKey();
+                JsonNode value = props.path(key);
+                clean.set(key, switch (field.getValue()) {
+                    case NON_NEGATIVE -> value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0
+                            ? value : NullNode.getInstance();
+                    case VIEW_DATE -> validDate(value) ? value : NullNode.getInstance();
+                    default -> throw new IllegalStateException("오늘 화면 이벤트 속성 정의가 올바르지 않습니다.");
+                });
             }
         }
-        return true;
+        return clean;
     }
 
-    private boolean acceptsValue(EventType.PropKind kind, JsonNode value) {
-        return switch (kind) {
-            case SCREEN -> value.isTextual() && isScreen(value.textValue());
-            case BOOLEAN -> value.isBoolean();
-            case PET_ENTRY -> value.isTextual() && PET_ENTRIES.contains(value.textValue());
-            case NON_NEGATIVE -> value.isIntegralNumber() && value.canConvertToLong() && value.longValue() >= 0;
-            case IDENTIFIER -> value.isIntegralNumber() && value.canConvertToLong() && value.longValue() > 0;
-            case SIGNED -> value.isIntegralNumber() && value.canConvertToLong();
-            case ITEM_CODE -> value.isTextual() && value.textValue().length() <= 100
-                    && careItems.findByCode(value.textValue())
-                            .filter(item -> item.getCode().equals(value.textValue())).isPresent();
-            case DEFERRED -> false;
+    private static String entry(JsonNode value) {
+        return switch (value.asText("").toUpperCase(Locale.ROOT)) {
+            case "WELCOME" -> "WELCOME";
+            case "PETS_EMPTY" -> "PETS_EMPTY";
+            case "PETS_LIST" -> "PETS_LIST";
+            case "HANDOVER" -> "HANDOVER";
+            default -> "UNKNOWN";
         };
     }
 
-    public boolean acceptsTime(Instant occurredAt, Instant receivedAt) {
-        return !occurredAt.isBefore(receivedAt.minus(Duration.ofDays(7)))
-                && !occurredAt.isAfter(receivedAt.plus(Duration.ofMinutes(5)));
+    private static boolean validDate(JsonNode value) {
+        if (!value.isTextual() || !DATE.matcher(value.textValue()).matches()) {
+            return false;
+        }
+        try {
+            return LocalDate.parse(value.textValue()).getYear() >= 1;
+        } catch (DateTimeParseException exception) {
+            return false;
+        }
+    }
+
+    public static boolean hasClockSkew(Instant occurredAt, Instant receivedAt) {
+        return Duration.between(occurredAt, receivedAt).abs().compareTo(Duration.ofHours(24)) > 0;
     }
 }

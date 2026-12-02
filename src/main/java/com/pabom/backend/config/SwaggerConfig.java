@@ -4,7 +4,6 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.Paths;
-import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import java.util.List;
 import org.springdoc.core.customizers.OpenApiCustomizer;
@@ -38,16 +37,6 @@ public class SwaggerConfig {
                         .title("Pabom API")
                         .description("Pabom Backend API Documentation")
                         .version("v1.0.0"));
-    }
-
-    @Bean
-    public OpenApiCustomizer optionalEventAuthenticationCustomizer() {
-        return openApi -> {
-            if (openApi.getPaths() != null && openApi.getPaths().containsKey("/api/v1/events")) {
-                openApi.getPaths().get("/api/v1/events").getPost().setSecurity(List.of(
-                        new SecurityRequirement(), new SecurityRequirement().addList(AUTHORIZATION)));
-            }
-        };
     }
 
     @Bean

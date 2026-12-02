@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pabom.backend.event.domain.type.EventSource;
 import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.event.export.infrastructure.ExportRepository.MetricEvent;
+import com.pabom.backend.user.domain.type.AccountType;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
@@ -18,6 +19,8 @@ final class MetricsCalculator {
     private final ExportQuery query;
     private final ObjectMapper mapper;
     private final MetricEvent first;
+    private final LocalDate today;
+    private final boolean evaluation;
     private final Set<LocalDate> weekOne = new HashSet<>();
     private final Set<LocalDate> weekTwo = new HashSet<>();
     private Instant registration;
@@ -25,10 +28,12 @@ final class MetricsCalculator {
     private Duration setupDuration;
     private long historyViews;
 
-    MetricsCalculator(ExportQuery query, ObjectMapper mapper, MetricEvent first) {
+    MetricsCalculator(ExportQuery query, ObjectMapper mapper, MetricEvent first, LocalDate today) {
         this.query = query;
         this.mapper = mapper;
         this.first = first;
+        this.today = today;
+        this.evaluation = AccountType.EVAL.name().equals(first.accountType());
     }
 
     long userId() {
@@ -38,7 +43,7 @@ final class MetricsCalculator {
     void accept(MetricEvent event) {
         if (EventSource.CLIENT.name().equals(event.source())) {
             acceptClient(event);
-        } else if (EventSource.SERVER.name().equals(event.source())
+        } else if (evaluation && EventSource.SERVER.name().equals(event.source())
                 && (EventType.TASK_COMPLETED.code().equals(event.code())
                         || EventType.RECORD_CREATED_MANUAL.code().equals(event.code()))) {
             LocalDate day = event.occurredAt().atZone(ExportQuery.KST).toLocalDate();
@@ -67,7 +72,7 @@ final class MetricsCalculator {
         }
         try {
             var due = mapper.readTree(props).path("due_count");
-            return due.isIntegralNumber() && due.bigIntegerValue().signum() > 0;
+            return due.isIntegralNumber() && due.canConvertToInt() && due.intValue() > 0;
         } catch (JsonProcessingException exception) {
             return false;
         }
@@ -79,17 +84,18 @@ final class MetricsCalculator {
                 .add(BigDecimal.valueOf(duration.getNano(), 9));
         BigDecimal ratio = first.samples() == 0 ? null : BigDecimal.valueOf(first.withinLimit())
                 .divide(BigDecimal.valueOf(first.samples()), 6, RoundingMode.HALF_UP);
-        // 달성 기준이 미확정이라 주차별 관찰값과 별개로 달성 여부는 빈 값으로 내보낸다.
-        return new Result(first.cohort(), plain(seconds), duration == null ? null
+        Integer daysOne = evaluation && MetricsPolicy.completeWeek(query, 0, today) ? weekOne.size() : null;
+        Integer daysTwo = evaluation && MetricsPolicy.completeWeek(query, 1, today) ? weekTwo.size() : null;
+        Boolean meets = daysOne == null || daysTwo == null ? null : daysOne >= 3 && daysTwo >= 3;
+        return new Result(first.cohort(), first.accountType(), plain(seconds), duration == null ? null
                 : duration.compareTo(Duration.ofSeconds(180)) <= 0, plain(first.medianMs()), first.samples(),
-                plain(ratio), MetricsPolicy.completeWeek(query, 0) ? weekOne.size() : null,
-                MetricsPolicy.completeWeek(query, 1) ? weekTwo.size() : null, historyViews);
+                plain(ratio), daysOne, daysTwo, meets, historyViews);
     }
 
     private String plain(BigDecimal value) {
         return value == null ? null : value.stripTrailingZeros().toPlainString();
     }
 
-    record Result(String cohort, String m01Seconds, Boolean within180s, String medianMs, long count,
-                  String within10sRatio, Integer weekOne, Integer weekTwo, long historyViews) {}
+    record Result(String cohort, String accountType, String m01Seconds, Boolean within180s, String medianMs, long count,
+                  String within10sRatio, Integer weekOne, Integer weekTwo, Boolean meets3Days, long historyViews) {}
 }

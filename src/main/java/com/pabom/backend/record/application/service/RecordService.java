@@ -95,11 +95,10 @@ public class RecordService {
         RoutineUpdatedResponse routineUpdated = recalculate(userId, routine, now);
         Map<String, Object> props = new HashMap<>();
         props.put("item_code", item.getCode());
-        props.put("backdated", dueDates.toServiceDate(occurredAt).isBefore(dueDates.toServiceDate(now)));
+        // 날짜가 달라도 짧은 시차는 정상 입력으로 보고, 실제 한 시간을 넘긴 경우만 표시한다.
+        props.put("backdated", Duration.between(occurredAt, now).compareTo(Duration.ofHours(1)) > 0);
         // 측정값 생략과 실제 0ms를 구분하고, 업무 저장 성공 후 같은 트랜잭션에서만 이벤트를 남긴다.
-        if (request.uxDurationMs() != null) {
-            props.put("duration_ms", request.uxDurationMs());
-        }
+        props.put("duration_ms", request.eventDurationMs());
         serverEvents.record(EventType.RECORD_CREATED_MANUAL, userId, now, props);
         return new RecordMutationResponse(toRecord(saved), routineUpdated);
     }

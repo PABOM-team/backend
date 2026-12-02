@@ -5,10 +5,10 @@ import com.pabom.backend.event.export.application.ExportService;
 final class ExportOpenApiExamples {
 
     static final String EVENTS = ExportService.EVENTS_HEADER + "\n" + """
-            550e8400-e29b-41d4-a716-446655440003,pet_registration_started,CLIENT,u_example,550e8400-e29b-41d4-a716-446655440001,550e8400-e29b-41d4-a716-446655440002,SCR-H01,"{""entry"":""pets""}",2026-11-16T09:30:00+09:00,2026-11-16T09:30:01+09:00
+            550e8400-e29b-41d4-a716-446655440003,pet_registration_started,CLIENT,u_example,550e8400-e29b-41d4-a716-446655440001,550e8400-e29b-41d4-a716-446655440002,SCR-H01,"{""entry"":""PETS_LIST""}",2026-11-16T09:30:00+09:00,2026-11-16T09:30:01+09:00,EVAL,BETA_2,IOS,false
             """;
     static final String METRICS = ExportService.METRICS_HEADER + "\n" + """
-            u_example,UT1,142,true,6100,20,0.9,4,3,,8
+            u_example,BETA_2,142,true,6100,20,0.9,4,3,true,8,EVAL
             """;
     private static final String FAIL = """
             {"resultType":"FAIL","success":null,"error":

@@ -1,6 +1,8 @@
 package com.pabom.backend.event.infrastructure.persistence;
 
+import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.event.domain.entity.LoginEvent;
+import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.user.domain.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
@@ -19,8 +21,13 @@ public class ClientEventWriter {
     public void insert(LoginEvent event) {
         // 탈퇴와 사용자 행을 기준으로 순서를 맞추고, 탈퇴한 사용자의 토큰으로 다시 연결하지 않는다.
         Long userId = event.getUserId();
-        if (userId != null && users.findByIdForUpdate(userId).filter(user -> !user.isWithdrawn()).isEmpty()) {
-            event.anonymize();
+        if (userId == null) {
+            throw new BusinessException(AuthErrorCode.AUTH_REQUIRED);
+        }
+        var user = users.findByIdForUpdate(userId)
+                .orElseThrow(() -> new BusinessException(AuthErrorCode.TOKEN_INVALID));
+        if (user.isWithdrawn()) {
+            throw new BusinessException(AuthErrorCode.USER_WITHDRAWN);
         }
         events.saveAndFlush(event);
     }

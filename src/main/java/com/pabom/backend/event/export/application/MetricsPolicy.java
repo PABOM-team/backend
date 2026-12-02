@@ -13,7 +13,7 @@ final class MetricsPolicy {
     }
 
     static Integer reportWeek(ExportQuery query, LocalDate day) {
-        // 실제 사용자별 테스트 시작일이 없어 요청 시작일 기준으로 완전히 포함된 두 주만 임시 표시한다.
+        // 평가 주차는 달력 요일과 독립적으로 운영자가 정한 조회 시작일에 맞춘다.
         for (int week = 0; week < 2; week++) {
             LocalDate start = query.from().plusWeeks(week);
             LocalDate end = start.plusDays(6);
@@ -24,7 +24,9 @@ final class MetricsPolicy {
         return null;
     }
 
-    static boolean completeWeek(ExportQuery query, int week) {
-        return !query.to().isBefore(query.from().plusWeeks(week).plusDays(6));
+    static boolean completeWeek(ExportQuery query, int week, LocalDate today) {
+        LocalDate lastDay = query.from().plusWeeks(week).plusDays(6);
+        // 미래 종료일을 조회해도 마지막 날이 실제로 지나기 전에는 달성 여부를 확정하지 않는다.
+        return !query.to().isBefore(lastDay) && today.isAfter(lastDay);
     }
 }
