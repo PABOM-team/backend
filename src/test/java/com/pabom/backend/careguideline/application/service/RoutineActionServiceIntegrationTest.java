@@ -102,7 +102,7 @@ class RoutineActionServiceIntegrationTest {
         assertThat(todayTask().originalDueDate()).isNull();
         assertThat(records.count()).isEqualTo(1);
         assertThat(loginEvents.findAll()).extracting(event -> event.getEventCode())
-                .containsExactlyInAnyOrder("EV-10", "EV-11");
+                .containsExactly("EV-10");
     }
 
     @Test

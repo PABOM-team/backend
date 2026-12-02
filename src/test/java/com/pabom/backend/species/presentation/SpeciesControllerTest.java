@@ -59,11 +59,12 @@ class SpeciesControllerTest {
                 "1.2", 1L, "LEOPARD", "레오파드 게코", List.of(
                 new LifeStageStandards("UNKNOWN", "JUVENILE", List.of(
                         new CareItemStandard("WEIGHT", "체중", 7, 7, 14, true,
-                                "WEIGHT", null, null, "TEXTBOOK", "Mader", "공통 설명"))))));
+                                "WEIGHT", null, null, "TEXTBOOK", "Mader", "공통 설명")))), List.of()));
 
         mockMvc.perform(get("/api/v1/species/1/care-standards"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success.data.guidelineVersion").value("1.2"))
+                .andExpect(jsonPath("$.success.data.environments").isEmpty())
                 .andExpect(jsonPath("$.success.data.lifeStages[0].appliedLifeStage").value("JUVENILE"));
     }
 

@@ -3,6 +3,8 @@ package com.pabom.backend.careguideline.application.service;
 import com.pabom.backend.careguideline.application.result.SpeciesCareStandardsResult;
 import com.pabom.backend.careguideline.application.result.SpeciesCareStandardsResult.CareItemStandard;
 import com.pabom.backend.careguideline.application.result.SpeciesCareStandardsResult.LifeStageStandards;
+import com.pabom.backend.careguideline.application.result.SpeciesCareStandardsResult.EnvironmentStandard;
+import com.pabom.backend.careguideline.infrastructure.persistence.CareEnvironmentStandardJpaRepository;
 import com.pabom.backend.careguideline.domain.entity.*;
 import com.pabom.backend.careguideline.domain.error.CareGuidelineQueryErrorCode;
 import com.pabom.backend.careguideline.infrastructure.persistence.CareItemDescriptionJpaRepository;
@@ -28,6 +30,7 @@ public class SpeciesCareStandardsQueryService {
     private final ApplicableCareGuidelineService applicableGuidelines;
     private final CareItemJpaRepository careItems;
     private final CareItemDescriptionJpaRepository descriptions;
+    private final CareEnvironmentStandardJpaRepository environments;
 
     public SpeciesCareStandardsResult get(Long speciesId) {
         Species species = speciesRepository.findById(speciesId)
@@ -39,8 +42,15 @@ public class SpeciesCareStandardsQueryService {
                 stage(version, species, "JUVENILE", juvenile),
                 stage(version, species, "ADULT", adult),
                 stage(version, species, "UNKNOWN", juvenile));
+        // 환경 기준은 같은 게시 버전의 안내 데이터만 읽으며 루틴 계산에는 사용하지 않는다.
+        List<EnvironmentStandard> environmentStandards = environments
+                .findAllByGuidelineVersionIdAndSpeciesIdOrderByEnvironmentCode(version.getId(), speciesId).stream()
+                .map(row -> new EnvironmentStandard(row.getEnvironmentCode(), row.getDisplayName(),
+                        row.getMinValue(), row.getMaxValue(), row.getUnit(), row.getDescription(),
+                        row.getEvidenceLevel(), row.getEvidenceSourceLabel(), row.getSourceRefs()))
+                .toList();
         return new SpeciesCareStandardsResult(version.getVersionLabel(), species.getId(), species.getCode(),
-                species.getCommonName(), stages);
+                species.getCommonName(), stages, environmentStandards);
     }
 
     private LifeStageStandards stage(CareGuidelineVersion version, Species species,

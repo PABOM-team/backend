@@ -36,11 +36,12 @@ public class CareGuidelineAdminController implements CareGuidelineAdminControlle
             @RequestPart("standards") MultipartFile standards,
             @RequestPart("stageThresholds") MultipartFile stageThresholds,
             @RequestPart("descriptions") MultipartFile descriptions,
+            @RequestPart(value = "environments", required = false) MultipartFile environments,
             @AuthenticationPrincipal AuthUser authUser,
             HttpServletRequest request) {
         requireAuthentication(authUser, request);
         CareGuidelineImportResponse response = service.importCsv(authUser.userId(), versionLabel, mode,
-                publish, effectiveFrom, new CareGuidelineImportFiles(stages, items, standards, stageThresholds, descriptions));
+                publish, effectiveFrom, new CareGuidelineImportFiles(stages, items, standards, stageThresholds, descriptions, environments));
         return ResponseEntity.ok(ApiResponseBody.success(response, request));
     }
 

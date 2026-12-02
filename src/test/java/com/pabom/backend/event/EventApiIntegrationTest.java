@@ -85,26 +85,30 @@ class EventApiIntegrationTest {
         assertThat(mapper.readTree((byte[]) stored.get("props_json")).path("due_count").intValue()).isEqualTo(3);
 
         for (String authorization : Arrays.asList(null, "Bearer invalid")) {
-            ObjectNode anonymous = event("legal_guide_viewed", now, null);
-            send(batch(anonymous), authorization).andExpect(status().isAccepted());
+            ObjectNode anonymous = event("pet_registration_started", now, "{\"entry\":\"pets\"}");
+            send(batch(anonymous), authorization).andExpect(status().isAccepted())
+                    .andExpect(jsonPath(DATA + ".accepted").value(1));
             assertThat(jdbc.queryForMap("SELECT user_id FROM events WHERE event_uid = ?",
                     anonymous.get("eventId").asText())).containsEntry("user_id", null);
         }
     }
 
     @Test
-    void acceptsTwelveClientTypesAndRejectsAllServerTypes() throws Exception {
+    void acceptsOnlyTwoEnabledClientTypesAndRejectsAllServerTypes() throws Exception {
         Instant now = clock.instant();
         var client = Arrays.stream(EventType.values()).filter(type -> type.source() == EventSource.CLIENT)
                 .map(type -> event(type.eventName(), now, null)).toArray(ObjectNode[]::new);
         var server = Arrays.stream(EventType.values()).filter(type -> type.source() == EventSource.SERVER)
                 .map(type -> event(type.eventName(), now, null)).toArray(ObjectNode[]::new);
+        int before = eventCount();
         send(batch(client), null).andExpect(status().isAccepted())
-                .andExpect(jsonPath(DATA + ".accepted").value(12));
+                .andExpect(jsonPath(DATA + ".accepted").value(2))
+                .andExpect(jsonPath(DATA + ".rejected.length()").value(10));
         send(batch(server), null).andExpect(status().isAccepted())
                 .andExpect(jsonPath(DATA + ".accepted").value(0))
                 .andExpect(jsonPath(DATA + ".rejected.length()").value(12))
                 .andExpect(jsonPath(DATA + ".rejected[11].reason").value("UNKNOWN_EVENT"));
+        assertThat(eventCount()).isEqualTo(before + 2);
     }
 
     @Test
@@ -113,9 +117,9 @@ class EventApiIntegrationTest {
         ObjectNode first = event("today_viewed", now, "{\"due_count\":2}");
         ObjectNode repeat = first.deepCopy();
         repeat.putObject("props").put("due_count", 9);
-        send(batch(first, repeat, event("not_an_event", now, null),
+        send(batch(first, repeat, event("page_viewed", now, null),
                 event("today_viewed", now, "{\"due_count\":\"3\"}"),
-                event("page_viewed", now.minusSeconds(8 * 86400), null)), null)
+                event("today_viewed", now.minusSeconds(8 * 86400), null)), null)
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath(DATA + ".accepted").value(1))
                 .andExpect(jsonPath(DATA + ".duplicated").value(1))
@@ -136,7 +140,7 @@ class EventApiIntegrationTest {
     void deduplicatesConcurrentRequestsAtTheDatabase() throws Exception {
         Instant now = clock.instant();
         UUID eventId = UUID.randomUUID();
-        var item = new EventBatch.Item(eventId, "page_viewed", now.atOffset(ZoneOffset.UTC), null, null);
+        var item = new EventBatch.Item(eventId, "today_viewed", now.atOffset(ZoneOffset.UTC), null, null);
         var batch = new EventBatch(UUID.randomUUID(), UUID.randomUUID(), null, List.of(item));
         var ready = new CountDownLatch(2);
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -169,7 +173,7 @@ class EventApiIntegrationTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(post(PATH).contentType("application/json").content("{"))
                 .andExpect(status().isBadRequest());
-        var many = IntStream.range(0, 51).mapToObj(i -> event("page_viewed", now, null))
+        var many = IntStream.range(0, 51).mapToObj(i -> event("today_viewed", now, null))
                 .toArray(ObjectNode[]::new);
         send(batch(many), null).andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.error.code").value("EVENT_BATCH_TOO_LARGE"));
@@ -208,16 +212,16 @@ class EventApiIntegrationTest {
     @Test
     void serverRecordsCommitAndRollbackWithBusinessTransaction() {
         Instant now = clock.instant();
-        int before = serverRegistrationCount();
+        int before = serverCompletionCount();
         transactions.executeWithoutResult(status -> {
-            recorder.record(EventType.PET_REGISTERED, null, now, Map.of("has_photo", false));
-            assertThat(serverRegistrationCount()).isEqualTo(before + 1);
+            recorder.record(EventType.TASK_COMPLETED, null, now, Map.of("has_value", false));
+            assertThat(serverCompletionCount()).isEqualTo(before + 1);
             status.setRollbackOnly();
         });
-        assertThat(serverRegistrationCount()).isEqualTo(before);
+        assertThat(serverCompletionCount()).isEqualTo(before);
         transactions.executeWithoutResult(status ->
-                recorder.record(EventType.PET_REGISTERED, null, now, Map.of("has_photo", false)));
-        assertThat(serverRegistrationCount()).isEqualTo(before + 1);
+                recorder.record(EventType.TASK_COMPLETED, null, now, Map.of("has_value", false)));
+        assertThat(serverCompletionCount()).isEqualTo(before + 1);
     }
 
     @Test
@@ -245,8 +249,29 @@ class EventApiIntegrationTest {
         assertThat(example.at("/meta/path").asText()).isEqualTo(PATH);
     }
 
-    private int serverRegistrationCount() {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM events WHERE event_code = 'EV-05' AND source = 'SERVER'",
+    @Test
+    void storesOnlyEnabledServerTypesAndPreservesHistoricalEvents() {
+        Instant now = clock.instant();
+        UUID historicalUid = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO events(event_uid, event_code, event_name, source, is_new_user, occurred_at, received_at)
+                VALUES (?, 'EV-02', 'login_succeeded', 'SERVER', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, historicalUid.toString());
+        int before = eventCount();
+        transactions.executeWithoutResult(status -> Arrays.stream(EventType.values())
+                .filter(type -> type.source() == EventSource.SERVER)
+                .forEach(type -> recorder.record(type, null, now, Map.of())));
+        assertThat(eventCount()).isEqualTo(before + 2);
+        assertThat(jdbc.queryForObject("SELECT event_code FROM events WHERE event_uid = ?", String.class,
+                historicalUid.toString())).isEqualTo("EV-02");
+    }
+
+    private int eventCount() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM events", Integer.class);
+    }
+
+    private int serverCompletionCount() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM events WHERE event_code = 'EV-10' AND source = 'SERVER'",
                 Integer.class);
     }
 

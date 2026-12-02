@@ -47,9 +47,11 @@ public class ExportController {
             description = """
                     ADMIN 전용입니다. KST 기준 조회일을 양 끝 포함 최대 62일까지 지정합니다.
                     결과가 없으면 UTF-8 BOM과 CSV 헤더를 반환합니다.
+                    events는 기간 내 과거 이벤트도 내보냅니다. 신규 수집 대상은 EV-04, EV-08, EV-10, EV-12입니다.
                     metrics는 조회 기간에 연결된 이벤트가 있는 사용자를 임시 대상으로 사용합니다.
                     M-01은 가입 여부와 무관하게 이미 동일 사용자에 연결된 단일 등록 시작만 계산합니다.
-                    M-02는 SERVER 이벤트의 유효한 duration_ms만 사용하고, M-03 주차는 조회 시작일 기준 임시 집계입니다.
+                    M-01은 CLIENT EV-04·EV-08을 사용합니다. M-02는 SERVER EV-10·EV-12의 유효한 duration_ms를 사용합니다.
+                    M-03은 SERVER EV-10·EV-12의 활동일을 조회 시작일 기준 주차별로 임시 집계합니다.
                     주차가 기간에 완전히 포함되지 않거나 지표를 판단할 근거가 부족하면 해당 값은 비워 둡니다.
                     """)
     @ApiResponse(responseCode = "200", description = "CSV 다운로드",

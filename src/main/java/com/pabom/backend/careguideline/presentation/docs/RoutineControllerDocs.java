@@ -59,7 +59,7 @@ public interface RoutineControllerDocs {
     ResponseEntity<ApiResponseBody<RoutineMutationResult>> reset(Long routineId, AuthUser authUser,
             HttpServletRequest request);
 
-    @Operation(summary = "루틴 완료", description = "크레스티드 게코의 DIET 급여는 EATING_TRACE_FOUND, EATING_TRACE_NOT_FOUND, NOT_OBSERVED만 허용합니다. 레오파드 게코, 볼파이톤 및 크레스티드 게코의 INSECT 급여는 기존 결과값을 사용합니다.", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION), requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(schema = @Schema(implementation = CompleteRoutineRequest.class), examples = {
+    @Operation(summary = "루틴 완료", description = "크레스티드 게코의 DIET 급여는 EATING_TRACE_FOUND, EATING_TRACE_NOT_FOUND, NOT_OBSERVED만 허용합니다. 레오파드 게코, 볼파이톤 및 크레스티드 게코의 INSECT 급여는 기존 결과값을 사용합니다. 저장 성공 시 서버가 EV-10을 기록합니다. 선택 durationMs는 0 이상이며 생략하면 이벤트의 duration_ms를 비웁니다. 멱등 재시도에는 이벤트를 추가하지 않습니다.", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION), requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(schema = @Schema(implementation = CompleteRoutineRequest.class), examples = {
                     @ExampleObject(name = "크레스티드 게코 DIET 급여 완료", value = COMPLETE_REQUEST),
                     @ExampleObject(name = "수행 시간 포함", value = COMPLETE_REQUEST_WITH_DURATION)
             })))

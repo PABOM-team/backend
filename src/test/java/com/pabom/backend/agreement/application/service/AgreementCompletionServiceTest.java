@@ -76,10 +76,7 @@ class AgreementCompletionServiceTest {
         assertThat(userRepository.findById(pendingUser.getId()).orElseThrow().getStatus())
                 .isEqualTo(UserStatus.ACTIVE);
         assertThat(agreementRepository.findAll()).hasSize(4);
-        assertThat(events.findAll()).singleElement().satisfies(event -> {
-            assertThat(event.getEventCode()).isEqualTo("EV-03");
-            assertThat(event.getUserId()).isEqualTo(result.userId());
-        });
+        assertThat(events.findAll()).isEmpty();
     }
 
     @Test

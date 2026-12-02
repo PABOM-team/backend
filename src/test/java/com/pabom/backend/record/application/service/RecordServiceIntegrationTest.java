@@ -433,7 +433,7 @@ class RecordServiceIntegrationTest {
         RecordMutationResponse restored=service.restore(owner.getId(),first.record().id()); assertThat(restored.record().deletedAt()).isNull();
         assertThat(service.get(owner.getId(),first.record().id()).revisions()).extracting(RevisionResponse::changeType).containsExactly(RevisionChangeType.EDIT,RevisionChangeType.DELETE,RevisionChangeType.RESTORE);
         assertError(() -> service.restore(owner.getId(),first.record().id()),RecordErrorCode.RECORD_NOT_DELETED);
-        assertThat(events.findAll().stream().filter(event -> event.getEventCode().equals("EV-15"))).hasSize(3);
+        assertThat(events.findAll().stream().filter(event -> event.getEventCode().equals("EV-15"))).isEmpty();
     }
 
     @Test void linksExistingRoutineRecalculatesDueDateAndReturnsPhotoUrl() {

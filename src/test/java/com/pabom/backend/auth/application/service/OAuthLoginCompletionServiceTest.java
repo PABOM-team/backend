@@ -8,7 +8,6 @@ import com.pabom.backend.auth.application.result.OAuthLoginResult;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
 import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
 import com.pabom.backend.auth.infrastructure.token.TokenType;
-import com.pabom.backend.event.domain.entity.LoginEvent;
 import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.entity.RefreshToken;
@@ -63,12 +62,7 @@ class OAuthLoginCompletionServiceTest {
                 TokenType.ACCESS
         )).isInstanceOf(IllegalArgumentException.class);
 
-        LoginEvent event = loginEventRepository.findAll().stream()
-                .filter(stored -> result.user().getId().equals(stored.getUserId()))
-                .findFirst().orElseThrow();
-        assertThat(event.getEventCode()).isEqualTo("EV-02");
-        assertThat(event.getEventName()).isEqualTo("login_succeeded");
-        assertThat(event.isNewUser()).isTrue();
+        assertThat(loginEventRepository.findAll()).isEmpty();
     }
 
     @Test
@@ -123,6 +117,6 @@ class OAuthLoginCompletionServiceTest {
         assertThat(savedToken.getTokenHash()).isNotEqualTo(result.refreshToken());
         assertThat(savedToken.getFamilyId()).isNotBlank();
         assertThat(savedToken.getUserId()).isEqualTo(active.getId());
-        assertThat(loginEventRepository.findAll().getFirst().isNewUser()).isFalse();
+        assertThat(loginEventRepository.findAll()).isEmpty();
     }
 }

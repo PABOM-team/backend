@@ -613,7 +613,7 @@ class CareGuidelinePr2IntegrationTest {
         assertThat(insect.routine().nextDueAt()).isEqualTo(OffsetDateTime.parse("2026-11-08T12:00:00+09:00"));
         routineCommandService.update(owner.getId(), byCode.get("FEED_INSECT").getId(), enable);
         assertThat(events.findAll().stream().filter(event -> owner.getId().equals(event.getUserId())
-                && event.getEventCode().equals("EV-07"))).hasSize(2);
+                && event.getEventCode().equals("EV-07"))).isEmpty();
     }
 
     @Test

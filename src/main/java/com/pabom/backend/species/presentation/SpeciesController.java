@@ -35,13 +35,13 @@ public class SpeciesController {
 
     @GetMapping("/{speciesId}/care-standards")
     @Operation(summary = "종별 관리 가이드라인 조회",
-            description = "Asia/Seoul 기준 현재 적용 가능한 최신 PUBLISHED 버전의 JUVENILE/ADULT 기준을 조회합니다. UNKNOWN은 JUVENILE 기준으로 fallback합니다.")
+            description = "인증 없이 조회할 수 있습니다. Asia/Seoul 기준 현재 적용 가능한 최신 PUBLISHED 버전의 JUVENILE/ADULT 기준을 조회합니다. UNKNOWN은 JUVENILE 기준을 사용합니다. 같은 버전의 안내용 환경 기준을 environments로 반환하며 등록된 환경 행이 없으면 빈 배열입니다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "가이드라인 조회 성공",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.SpeciesCareStandardsEnvelope.class),
                             examples = @ExampleObject(name = "조회 성공", value = """
-                                    {"resultType":"SUCCESS","success":{"data":{"guidelineVersion":"1.2","speciesId":1,"speciesCode":"LEOPARD","speciesName":"레오파드 게코","lifeStages":[{"lifeStage":"JUVENILE","appliedLifeStage":"JUVENILE","careItems":[{"careItemCode":"FEED","careItemName":"급여","defaultCycleDays":1,"minDays":1,"maxDays":2,"defaultEnabled":true,"recordType":"FEED","feedResultSet":"INSECT","defaultFoodName":"귀뚜라미","evidenceLevel":"VET_SOURCE","sourceRefs":"VCA, RSPCA","description":"먹이 관리 설명"}]}]}},"error":null,"meta":{"timestamp":"2026-11-01T00:00:00","path":"/api/v1/species/1/care-standards"}}
+                                    {"resultType":"SUCCESS","success":{"data":{"guidelineVersion":"1.2","speciesId":1,"speciesCode":"LEOPARD","speciesName":"레오파드 게코","lifeStages":[{"lifeStage":"JUVENILE","appliedLifeStage":"JUVENILE","careItems":[{"careItemCode":"FEED","careItemName":"급여","defaultCycleDays":1,"minDays":1,"maxDays":2,"defaultEnabled":true,"recordType":"FEED","feedResultSet":"INSECT","defaultFoodName":"귀뚜라미","evidenceLevel":"VET_SOURCE","sourceRefs":"VCA, RSPCA","description":"먹이 관리 설명"}]}],"environments":[{"environmentCode":"DAY_TEMP","displayName":"주간 온도","minValue":25,"maxValue":29,"unit":"C","description":"25~29°C","evidenceLevel":"TEXTBOOK","evidenceSourceLabel":"교재 확인","sourceRefs":"표 21.2, 표 16.1"}]}},"error":null,"meta":{"timestamp":"2026-11-01T00:00:00","path":"/api/v1/species/1/care-standards"}}
                                     """))),
             @ApiResponse(responseCode = "404", description = "SPECIES_NOT_FOUND 또는 APPLICABLE_GUIDELINE_NOT_FOUND",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),

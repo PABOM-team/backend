@@ -19,8 +19,16 @@ import org.springframework.web.multipart.MultipartFile;
 @Tag(name = "Admin Care Guideline", description = "관리자용 관리 가이드라인 API")
 public interface CareGuidelineAdminControllerDocs {
     @Operation(
-            summary = " 관리 가이드라인 CSV Import",
-            description = "UTF-8 CSV 5개를 함께 검증합니다. DRY_RUN은 저장하지 않고, COMMIT은 전체 검증 성공 시 한 트랜잭션으로 저장합니다. publish=true이면 effectiveFrom이 필수입니다.",
+            summary = "관리 가이드라인 CSV 적재",
+            description = """
+                    ADMIN 전용입니다. multipart/form-data로 필수 CSV 5개와 선택 environments CSV를 보냅니다.
+                    파일은 UTF-8이며 BOM을 허용합니다. environments에는 species_code, environment_code,
+                    min_value, max_value, unit, description, evidence_source_label, source_refs, guideline_version이 필요합니다.
+                    versionLabel은 모든 CSV의 guideline_version 값과 일치해야 합니다.
+                    DRY_RUN은 COMMIT과 같은 검증을 수행하며 DB에 쓰지 않습니다. COMMIT은 한 트랜잭션에서 저장합니다.
+                    기본 publish=false는 DRAFT를 만듭니다. 게시하려면 미등록 라벨로 먼저 DRY_RUN을 호출하고
+                    같은 라벨·파일·effectiveFrom·publish=true로 COMMIT을 호출합니다. 등록된 버전은 재제출할 수 없습니다.
+                    """,
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "검증 또는 등록 성공",
@@ -29,7 +37,8 @@ public interface CareGuidelineAdminControllerDocs {
                                     @ExampleObject(name = "COMMIT 및 게시 성공", value = COMMIT_SUCCESS)})),
             @ApiResponse(responseCode = "400", description = "CSV 헤더·필수값·타입·중복·참조·주기 검증 실패",
                     content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
-                            examples = @ExampleObject(name = "행 단위 검증 실패", value = VALIDATION_FAILED))),
+                            examples = {@ExampleObject(name = "GUIDELINE_IMPORT_INVALID", value = VALIDATION_FAILED),
+                                    @ExampleObject(name = "VALIDATION_FAILED", value = REQUEST_VALIDATION_FAILED)})),
             @ApiResponse(responseCode = "401", description = "인증 필요 또는 토큰 오류",
                     content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
                             examples = {@ExampleObject(name = "AUTH_REQUIRED", value = AUTH_REQUIRED),
@@ -41,7 +50,10 @@ public interface CareGuidelineAdminControllerDocs {
                             examples = @ExampleObject(name = "ADMIN_REQUIRED", value = ADMIN_REQUIRED))),
             @ApiResponse(responseCode = "409", description = "동일 versionLabel 등록됨",
                     content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
-                            examples = @ExampleObject(name = "GUIDELINE_VERSION_DUPLICATED", value = VERSION_DUPLICATED)))
+                            examples = @ExampleObject(name = "GUIDELINE_VERSION_DUPLICATED", value = VERSION_DUPLICATED))),
+            @ApiResponse(responseCode = "413", description = "서버의 multipart 업로드 한도 초과",
+                    content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                            examples = @ExampleObject(name = "FILE_TOO_LARGE", value = FILE_TOO_LARGE)))
     })
     ResponseEntity<ApiResponseBody<CareGuidelineImportResponse>> importCsv(
             @Parameter(description = "가이드라인 버전. CSV guideline_version과 정확히 일치", example = "1.2", required = true) String versionLabel,
@@ -53,6 +65,7 @@ public interface CareGuidelineAdminControllerDocs {
             @Parameter(description = "standards.csv", required = true, schema = @Schema(type = "string", format = "binary")) MultipartFile standards,
             @Parameter(description = "stage_thresholds.csv", required = true, schema = @Schema(type = "string", format = "binary")) MultipartFile stageThresholds,
             @Parameter(description = "descriptions.csv", required = true, schema = @Schema(type = "string", format = "binary")) MultipartFile descriptions,
+            @Parameter(description = "환경 기준표 CSV. 생략하면 기존 5개 파일만 등록", schema = @Schema(type = "string", format = "binary")) MultipartFile environments,
             @Parameter(hidden = true) AuthUser authUser,
             @Parameter(hidden = true) HttpServletRequest request);
 }
