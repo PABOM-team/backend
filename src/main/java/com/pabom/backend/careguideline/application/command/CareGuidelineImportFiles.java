@@ -7,5 +7,11 @@ public record CareGuidelineImportFiles(
         MultipartFile items,
         MultipartFile standards,
         MultipartFile stageThresholds,
-        MultipartFile descriptions
-) {}
+        MultipartFile descriptions,
+        MultipartFile environments
+) {
+    public CareGuidelineImportFiles(MultipartFile stages, MultipartFile items, MultipartFile standards,
+            MultipartFile stageThresholds, MultipartFile descriptions) {
+        this(stages, items, standards, stageThresholds, descriptions, null);
+    }
+}

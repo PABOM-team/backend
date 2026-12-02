@@ -51,7 +51,7 @@ class CareGuidelineAdminControllerTest {
                 eq(false), isNull(), any(CareGuidelineImportFiles.class)))
                 .willReturn(new CareGuidelineImportResponse("1.2", CareGuidelineImportMode.DRY_RUN,
                         true, false, GuidelineVersionStatus.DRAFT,
-                        new CareGuidelineImportResponse.ImportCounts(3, 10, 46, 5, 14)));
+                        new CareGuidelineImportResponse.ImportCounts(3, 10, 46, 5, 14, 0)));
 
         mvc.perform(multipart("/api/v1/admin/care-standards/import")
                         .file(stages).file(items).file(standards).file(thresholds).file(descriptions)
@@ -60,6 +60,22 @@ class CareGuidelineAdminControllerTest {
                 .andExpect(jsonPath("$.resultType").value("SUCCESS"))
                 .andExpect(jsonPath("$.success.data.persisted").value(false))
                 .andExpect(jsonPath("$.success.data.counts.standards").value(46));
+    }
+
+    @Test
+    void passesOptionalEnvironmentCsvToService() throws Exception {
+        MockMultipartFile environments = csv("environments");
+        var files = new CareGuidelineImportFiles(stages, items, standards, thresholds, descriptions, environments);
+        given(service.importCsv(7L, "1.2", CareGuidelineImportMode.DRY_RUN, false, null, files))
+                .willReturn(new CareGuidelineImportResponse("1.2", CareGuidelineImportMode.DRY_RUN,
+                        true, false, GuidelineVersionStatus.DRAFT,
+                        new CareGuidelineImportResponse.ImportCounts(3, 10, 46, 5, 14, 17)));
+
+        mvc.perform(multipart("/api/v1/admin/care-standards/import")
+                        .file(stages).file(items).file(standards).file(thresholds).file(descriptions).file(environments)
+                        .param("versionLabel", "1.2").param("mode", "DRY_RUN"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.counts.environments").value(17));
     }
 
     @Test

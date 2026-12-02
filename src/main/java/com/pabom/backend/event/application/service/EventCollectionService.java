@@ -5,6 +5,7 @@ import com.pabom.backend.event.application.dto.EventBatchResult;
 import com.pabom.backend.event.application.dto.EventBatchResult.Reason;
 import com.pabom.backend.event.application.dto.EventBatchResult.Rejected;
 import com.pabom.backend.event.domain.entity.LoginEvent;
+import com.pabom.backend.event.domain.policy.EventCollectionPolicy;
 import com.pabom.backend.event.domain.policy.EventValidationPolicy;
 import com.pabom.backend.event.domain.type.EventSource;
 import com.pabom.backend.event.domain.type.EventType;
@@ -64,7 +65,7 @@ public class EventCollectionService {
 
     private Reason rejection(EventType type, EventBatch.Item item, Instant receivedAt) {
         // 서버에서 확정된 성공 이벤트는 클라이언트가 대신 기록할 수 없다.
-        if (type == null || type.source() != EventSource.CLIENT) {
+        if (type == null || type.source() != EventSource.CLIENT || !EventCollectionPolicy.isEnabled(type)) {
             return Reason.UNKNOWN_EVENT;
         }
         if (!validation.acceptsProps(type, item.props())) {

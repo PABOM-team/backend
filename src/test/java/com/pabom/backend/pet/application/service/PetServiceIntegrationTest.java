@@ -145,8 +145,7 @@ class PetServiceIntegrationTest {
         PetResult replay = commandService.create(owner.getId(), command);
 
         assertThat(replay.id()).isEqualTo(first.id());
-        assertThat(events.findAll()).singleElement()
-                .satisfies(event -> assertThat(event.getEventCode()).isEqualTo("EV-05"));
+        assertThat(events.findAll()).isEmpty();
         assertThat(petRepository.count()).isEqualTo(1);
     }
 

@@ -14,6 +14,7 @@ import com.pabom.backend.user.domain.repository.UserRepository;
 import com.pabom.backend.user.domain.type.*;
 import java.nio.file.*;
 import java.time.Instant;
+import java.time.LocalDate;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -38,7 +39,9 @@ class CareGuidelineImportRollbackTest {
     @Autowired CareStandardJpaRepository standards;
     @Autowired CareItemCodeMappingJpaRepository mappings;
     @Autowired CareItemJpaRepository items;
-    @MockitoSpyBean CareItemDescriptionJpaRepository descriptions;
+    @Autowired CareItemDescriptionJpaRepository descriptions;
+    @Autowired CareStageThresholdJpaRepository thresholds;
+    @MockitoSpyBean CareEnvironmentStandardJpaRepository environments;
 
     @Test
     void rollsBackEveryTableWhenPersistenceFailsAfterValidation() throws Exception {
@@ -47,14 +50,17 @@ class CareGuidelineImportRollbackTest {
         ReflectionTestUtils.setField(admin, "status", UserStatus.ACTIVE);
         admin = users.save(admin);
         doThrow(new DataAccessResourceFailureException("simulated database failure"))
-                .when(descriptions).saveAll(any());
+                .when(environments).saveAll(any());
 
         Long adminId = admin.getId();
         assertThatThrownBy(() -> service.importCsv(adminId, "1.2", CareGuidelineImportMode.COMMIT,
-                false, null, files())).isInstanceOf(DataAccessResourceFailureException.class);
+                true, LocalDate.of(2026, 11, 1), files())).isInstanceOf(DataAccessResourceFailureException.class);
 
         assertThat(versions.count()).isZero();
         assertThat(standards.count()).isZero();
+        assertThat(thresholds.count()).isZero();
+        assertThat(descriptions.count()).isZero();
+        assertThat(environments.count()).isZero();
         assertThat(items.findByCode("FEED")).isEmpty();
         assertThat(mappings.findAll()).allMatch(mapping -> mapping.getGuidelineCareItemId() == null);
     }
@@ -65,7 +71,8 @@ class CareGuidelineImportRollbackTest {
                 file("items", "pabom_v1_2_items_FINAL.csv"),
                 file("standards", "pabom_v1_2_standards_FINAL.csv"),
                 file("stageThresholds", "pabom_v1_2_stage_thresholds_FINAL.csv"),
-                file("descriptions", "pabom_v1_2_descriptions_FINAL.csv"));
+                file("descriptions", "pabom_v1_2_descriptions_FINAL.csv"),
+                file("environments", "pabom_v1_2_environments_DRAFT.csv"));
     }
 
     private MockMultipartFile file(String part, String name) throws Exception {

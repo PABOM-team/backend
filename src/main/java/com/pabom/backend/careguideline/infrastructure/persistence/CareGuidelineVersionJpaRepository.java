@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface CareGuidelineVersionJpaRepository extends JpaRepository<CareGuidelineVersion, Long> {
     boolean existsByVersionLabel(String versionLabel);
+    boolean existsByStatusAndEffectiveFrom(GuidelineVersionStatus status, LocalDate effectiveFrom);
     Optional<CareGuidelineVersion> findByVersionLabel(String versionLabel);
     Optional<CareGuidelineVersion> findFirstByStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(
             GuidelineVersionStatus status, LocalDate effectiveFrom);

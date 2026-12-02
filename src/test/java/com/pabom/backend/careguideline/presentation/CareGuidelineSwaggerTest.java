@@ -20,6 +20,7 @@ class CareGuidelineSwaggerTest {
     @Test
     void documentsApi92MultipartContractAndAllResponses() throws Exception {
         String operation = "$.paths['/api/v1/admin/care-standards/import'].post";
+        String responses = operation + ".responses";
         mvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath(operation + ".requestBody.content['multipart/form-data']").exists())
@@ -27,10 +28,18 @@ class CareGuidelineSwaggerTest {
                         hasItems("stages", "items", "standards", "stageThresholds", "descriptions")))
                 .andExpect(jsonPath(operation + ".requestBody.content['multipart/form-data'].schema.properties.stages.format")
                         .value("binary"))
+                .andExpect(jsonPath(operation + ".requestBody.content['multipart/form-data'].schema.properties.environments.format")
+                        .value("binary"))
+                .andExpect(jsonPath(operation + ".requestBody.content['multipart/form-data'].schema.required",
+                        not(hasItem("environments"))))
                 .andExpect(jsonPath(operation + ".parameters[*].name",
                         hasItems("versionLabel", "mode", "publish", "effectiveFrom")))
-                .andExpect(jsonPath(operation + ".responses", allOf(
-                        hasKey("200"), hasKey("400"), hasKey("401"), hasKey("403"), hasKey("409"))))
+                .andExpect(jsonPath(responses, allOf(
+                        hasKey("200"), hasKey("400"), hasKey("401"), hasKey("403"), hasKey("409"), hasKey("413"))))
+                .andExpect(jsonPath(responses + "['200'].content['application/json'].examples['DRY_RUN 성공']"
+                        + ".value.success.data.counts.environments").value(17))
+                .andExpect(jsonPath(responses + "['400'].content['application/json'].examples.GUIDELINE_IMPORT_INVALID"
+                        + ".value.error.details.errors[0].file").value("environments.csv"))
                 .andExpect(jsonPath(operation + ".security[0].Authorization").isArray());
     }
 }

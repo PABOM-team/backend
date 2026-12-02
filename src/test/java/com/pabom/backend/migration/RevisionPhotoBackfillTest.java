@@ -44,7 +44,7 @@ class RevisionPhotoBackfillTest {
                     """, index + 1, snapshots.get(index), snapshots.get(index + 1));
         }
 
-        var flyway = Flyway.configure().dataSource(dataSource).load();
+        var flyway = Flyway.configure().dataSource(dataSource).target("20261130000200").load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(2);
         flyway.validate();
 

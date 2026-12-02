@@ -1,5 +1,6 @@
 package com.pabom.backend.careguideline.application.service;
 
+import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.careguideline.application.command.CareGuidelineImportFiles;
 import com.pabom.backend.careguideline.application.csv.*;
 import com.pabom.backend.careguideline.domain.entity.*;
@@ -17,14 +18,18 @@ import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.repository.UserRepository;
 import com.pabom.backend.user.domain.type.UserRole;
 import com.pabom.backend.user.domain.type.UserStatus;
-import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -43,6 +48,18 @@ public class CareGuidelineImportService {
             "species_code", "sex", "ref_weight_g", "min_age_months", "hatch_adult_age_months", "guideline_version");
     private static final List<String> DESCRIPTION_HEADERS = List.of(
             "description_key", "description_text", "guideline_version");
+    private static final String ENVIRONMENTS = "environments";
+    private static final List<String> ENVIRONMENT_HEADERS = List.of(
+            "species_code", "environment_code", "min_value", "max_value", "unit", "description",
+            "evidence_source_label", "source_refs", "guideline_version");
+    private static final Map<String, String> ENVIRONMENT_NAMES = Map.of(
+            "DAY_TEMP", "주간 온도", "NIGHT_TEMP", "야간 온도", "BASKING_TEMP", "바스킹 온도",
+            "HUMIDITY", "습도", "HEAT_SOURCE", "열원", "WATER_SUPPLY", "물 공급", "UVB", "UVB");
+    private static final Pattern ENVIRONMENT_CODE_PATTERN = Pattern.compile("[A-Z][A-Z0-9_]{0,49}");
+    private static final Pattern ENVIRONMENT_DECIMAL_PATTERN = Pattern.compile("[+-]?[0-9]{1,15}(?:\\.[0-9]{1,4})?");
+    private static final Set<String> TEMPERATURE_CODES = Set.of("DAY_TEMP", "NIGHT_TEMP", "BASKING_TEMP");
+    private static final Set<String> ENVIRONMENT_EVIDENCE_LABELS =
+            Set.of("교재 확인", "출처 일치", "팀 결정: B 우선", "추론");
     private static final Set<String> STAGE_CODES = Set.of("JUVENILE", "ADULT", "UNKNOWN");
     private static final Set<String> RECORD_TYPES = Set.of("FEED", "OX", "WEIGHT");
     private static final Set<String> EVIDENCE_LEVELS = Set.of("VET_SOURCE", "TEXTBOOK", "TEAM_JUDGMENT");
@@ -59,17 +76,16 @@ public class CareGuidelineImportService {
     private final CareStandardJpaRepository standardRepository;
     private final CareStageThresholdJpaRepository thresholdRepository;
     private final CareItemDescriptionJpaRepository descriptionRepository;
+    private final CareEnvironmentStandardJpaRepository environmentRepository;
     private final Clock clock;
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CareGuidelineImportResponse importCsv(Long userId, String versionLabel,
             CareGuidelineImportMode mode, boolean publish, LocalDate effectiveFrom,
             CareGuidelineImportFiles files) {
         requireAdmin(userId);
         String normalizedVersion = versionLabel;
-        if (normalizedVersion != null && versionRepository.existsByVersionLabel(normalizedVersion)) {
-            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_DUPLICATED);
-        }
+        requireNewVersion(normalizedVersion);
 
         List<ImportValidationIssue> issues = new ArrayList<>();
         if (normalizedVersion == null || normalizedVersion.isEmpty() || normalizedVersion.length() > 100) {
@@ -102,21 +118,44 @@ public class CareGuidelineImportService {
         List<DescriptionRow> descriptions = validateDescriptions(
                 descriptionsTable, normalizedVersion, species, itemRows, issues);
 
+        List<EnvironmentRow> environments = List.of();
+        if (files.environments() != null) {
+            CsvTable table = parser.parse(ENVIRONMENTS, files.environments(), ENVIRONMENT_HEADERS, issues);
+            Map<String, Set<String>> stagesBySpecies = stagesBySpecies(standards);
+            environments = validateEnvironments(table, normalizedVersion, species, stagesBySpecies, issues);
+            if (publish) {
+                validatePublishCoverage(stagesBySpecies, species.keySet(), issues);
+            }
+        }
+
         CareGuidelineImportResponse.ImportCounts counts = new CareGuidelineImportResponse.ImportCounts(
-                stages.size(), items.size(), standards.size(), thresholds.size(), descriptions.size());
+                stages.size(), items.size(), standards.size(), thresholds.size(), descriptions.size(), environments.size());
         if (!issues.isEmpty()) {
             throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_IMPORT_INVALID,
                     new CareGuidelineImportErrorDetails(counts, withOriginalFileNames(issues, files)));
         }
 
+        boolean dryRun = mode == CareGuidelineImportMode.DRY_RUN;
+        if (!dryRun) {
+            // 공용 카탈로그의 행으로 적재를 직렬화하고, 잠금 대기 중 커밋된 버전도 READ_COMMITTED로 확인한다.
+            stageRepository.lockJuvenileForGuidelineImport().orElseThrow();
+            requireNewVersion(normalizedVersion);
+        }
+        if (publish && versionRepository.existsByStatusAndEffectiveFrom(
+                GuidelineVersionStatus.PUBLISHED, effectiveFrom)) {
+            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_IMPORT_INVALID,
+                    new CareGuidelineImportErrorDetails(counts, List.of(
+                            issue("request", null, "effectiveFrom", "INVALID_VALUE",
+                                    "같은 적용일에 게시된 가이드라인이 이미 있습니다."))));
+        }
+
         GuidelineVersionStatus status = publish ? GuidelineVersionStatus.PUBLISHED : GuidelineVersionStatus.DRAFT;
-        if (mode == CareGuidelineImportMode.DRY_RUN) {
+        if (dryRun) {
             return new CareGuidelineImportResponse(normalizedVersion, mode, true, false, status, counts);
         }
 
         Instant now = clock.instant();
-        CareGuidelineVersion version = versionRepository.saveAndFlush(CareGuidelineVersion.create(
-                normalizedVersion, publish, effectiveFrom, userId, now));
+        CareGuidelineVersion version = saveVersion(normalizedVersion, publish, effectiveFrom, userId, now);
         persistStages(stages);
         persistItems(items);
         Map<String, LifeStage> persistedStages = stageRepository.findAll().stream()
@@ -136,7 +175,36 @@ public class CareGuidelineImportService {
                 version.getId(), row.descriptionKey(),
                 row.speciesCode() == null ? null : species.get(row.speciesCode()).getId(),
                 persistedItems.get(row.itemCode()).getId(), row.descriptionText())).toList());
+        if (!environments.isEmpty()) {
+            environmentRepository.saveAll(environments.stream().map(row -> CareEnvironmentStandard.of(
+                    version.getId(), species.get(row.speciesCode()).getId(), row.code(),
+                    ENVIRONMENT_NAMES.getOrDefault(row.code(), row.code()), row.min(), row.max(),
+                    row.unit(), row.description(), row.evidenceLevel(), row.sourceLabel(), row.sourceRefs())).toList());
+        }
         return new CareGuidelineImportResponse(normalizedVersion, mode, true, true, status, counts);
+    }
+
+    private void requireNewVersion(String versionLabel) {
+        if (versionLabel != null && versionRepository.existsByVersionLabel(versionLabel)) {
+            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_DUPLICATED);
+        }
+    }
+
+    private CareGuidelineVersion saveVersion(String versionLabel, boolean publish, LocalDate effectiveFrom,
+            Long userId, Instant now) {
+        try {
+            return versionRepository.saveAndFlush(
+                    CareGuidelineVersion.create(versionLabel, publish, effectiveFrom, userId, now));
+        } catch (DataIntegrityViolationException exception) {
+            // 사전 조회를 동시에 통과한 요청도 DB 고유 제약으로 하나만 저장한다.
+            if (exception.getCause() instanceof ConstraintViolationException violation
+                    && violation.getConstraintName() != null
+                    && violation.getConstraintName().toLowerCase(Locale.ROOT)
+                            .contains("uk_care_guideline_versions_label")) {
+                throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_DUPLICATED);
+            }
+            throw exception;
+        }
     }
 
     private void requireAdmin(Long userId) {
@@ -295,6 +363,122 @@ public class CareGuidelineImportService {
         return result;
     }
 
+    private List<EnvironmentRow> validateEnvironments(CsvTable table, String expectedVersion,
+            Map<String, Species> species, Map<String, Set<String>> stagesBySpecies,
+            List<ImportValidationIssue> issues) {
+        List<EnvironmentRow> result = new ArrayList<>();
+        Set<String> keys = new HashSet<>();
+        if (table.rows().isEmpty() && issues.stream().noneMatch(issue -> ENVIRONMENTS.equals(issue.file()))) {
+            issues.add(issue(ENVIRONMENTS, null, null, "REQUIRED_ROW_MISSING", "환경 기준 행이 필요합니다."));
+        }
+        for (CsvTable.Row row : table.rows()) {
+            int issueCount = issues.size();
+            String speciesCode = required(ENVIRONMENTS, row, "species_code", issues);
+            String code = required(ENVIRONMENTS, row, "environment_code", issues);
+            String sourceLabel = enumValue(ENVIRONMENTS, row, "evidence_source_label",
+                    ENVIRONMENT_EVIDENCE_LABELS, issues);
+            String sourceRefs = environmentText(row, "source_refs", issues);
+            String description = environmentText(row, "description", issues);
+            String unit = blankToNull(row.get("unit"));
+            BigDecimal min = environmentDecimal(row, "min_value", issues);
+            BigDecimal max = environmentDecimal(row, "max_value", issues);
+
+            version(ENVIRONMENTS, row, expectedVersion, issues);
+            reference(ENVIRONMENTS, row, "species_code", speciesCode, species, issues);
+            if (speciesCode != null && species.containsKey(speciesCode)
+                    && !hasBothStages(stagesBySpecies.get(speciesCode))) {
+                invalid(ENVIRONMENTS, row, "species_code", "같은 버전의 어린 개체 및 성체 관리 기준이 필요합니다.",
+                        issues, "REFERENCE_NOT_FOUND");
+            }
+            if (code != null && !ENVIRONMENT_CODE_PATTERN.matcher(code).matches()) {
+                invalid(ENVIRONMENTS, row, "environment_code", "대문자로 시작하는 영문 대문자·숫자·밑줄 1~50자를 사용하세요.", issues);
+            }
+            if (speciesCode != null && code != null) {
+                duplicate(ENVIRONMENTS, row, "environment_code", speciesCode + "|" + code, keys, issues);
+            }
+            validateEnvironmentRange(row, code, unit, min, max, issues);
+
+            if (issues.size() == issueCount) {
+                // 출처 일치와 추론은 기존 근거 분류로 단정할 수 없어 원문 라벨만 보존한다.
+                String evidenceLevel = switch (sourceLabel) {
+                    case "교재 확인" -> "TEXTBOOK";
+                    case "팀 결정: B 우선" -> "TEAM_JUDGMENT";
+                    default -> null;
+                };
+                result.add(new EnvironmentRow(speciesCode, code, min, max, unit, description, evidenceLevel,
+                        sourceLabel, sourceRefs));
+            }
+        }
+        return result;
+    }
+
+    private void validateEnvironmentRange(CsvTable.Row row, String code, String unit, BigDecimal min,
+            BigDecimal max, List<ImportValidationIssue> issues) {
+        boolean temperature = code != null && TEMPERATURE_CODES.contains(code);
+        boolean humidity = "HUMIDITY".equals(code);
+        boolean hasMin = blankToNull(row.get("min_value")) != null;
+        boolean hasMax = blankToNull(row.get("max_value")) != null;
+        // 안내형 행은 범위를 비워 두고 문구를 보존한다. 필수 수치의 누락과 구분한다.
+        if (hasMin != hasMax || (!hasMin && (humidity || temperature && !"BASKING_TEMP".equals(code)))) {
+            invalid(ENVIRONMENTS, row, hasMin ? "max_value" : "min_value", "범위의 양 끝 값을 함께 입력하세요.", issues);
+        }
+        String requiredUnit = null;
+        if (temperature) requiredUnit = "C";
+        if (humidity) requiredUnit = "%";
+        boolean validUnit = requiredUnit != null ? requiredUnit.equals(unit)
+                : "C".equals(unit) || "%".equals(unit) || unit == null && !hasMin && !hasMax;
+        if (!validUnit) {
+            invalid(ENVIRONMENTS, row, "unit", "온도는 C, 습도는 %를 사용하며 수치 범위에는 단위가 필요합니다.", issues);
+        }
+        if (min != null && max != null && min.compareTo(max) > 0) {
+            invalid(ENVIRONMENTS, row, "max_value", "최댓값은 최솟값 이상이어야 합니다.", issues);
+        }
+        if ("%".equals(unit) || humidity) {
+            validatePercentage(row, "min_value", min, issues);
+            validatePercentage(row, "max_value", max, issues);
+        }
+    }
+
+    private void validatePercentage(CsvTable.Row row, String column, BigDecimal value,
+            List<ImportValidationIssue> issues) {
+        if (value != null && (value.signum() < 0 || value.compareTo(BigDecimal.valueOf(100)) > 0)) {
+            invalid(ENVIRONMENTS, row, column, "백분율 범위는 0~100이어야 합니다.", issues);
+        }
+    }
+
+    private BigDecimal environmentDecimal(CsvTable.Row row, String column, List<ImportValidationIssue> issues) {
+        String value = blankToNull(row.get(column));
+        if (value == null) return null;
+        if (ENVIRONMENT_DECIMAL_PATTERN.matcher(value).matches()) return new BigDecimal(value);
+        invalid(ENVIRONMENTS, row, column, "정수부 15자리, 소수부 4자리 이내의 숫자여야 합니다.", issues);
+        return null;
+    }
+
+    private String environmentText(CsvTable.Row row, String column, List<ImportValidationIssue> issues) {
+        String value = required(ENVIRONMENTS, row, column, issues);
+        if (value != null && value.getBytes(StandardCharsets.UTF_8).length > 65_535) {
+            invalid(ENVIRONMENTS, row, column, "UTF-8 기준 65,535바이트 이하여야 합니다.", issues);
+        }
+        return value;
+    }
+
+    private Map<String, Set<String>> stagesBySpecies(List<StandardRow> standards) {
+        return standards.stream().collect(Collectors.groupingBy(StandardRow::speciesCode,
+                Collectors.mapping(StandardRow::stageCode, Collectors.toSet())));
+    }
+
+    private boolean hasBothStages(Set<String> stages) {
+        return stages != null && stages.contains("JUVENILE") && stages.contains("ADULT");
+    }
+
+    private void validatePublishCoverage(Map<String, Set<String>> stagesBySpecies, Set<String> catalog,
+            List<ImportValidationIssue> issues) {
+        // 적용 버전은 종별로 fallback하지 않으므로 새 게시가 기존 종의 조회를 끊지 않게 한다.
+        catalog.stream().sorted().filter(code -> !hasBothStages(stagesBySpecies.get(code))).forEach(code ->
+                issues.add(issue("standards", null, "species_code", "REQUIRED_ROW_MISSING",
+                        "게시하려면 어린 개체 및 성체 관리 기준이 필요합니다: " + code)));
+    }
+
     private void persistStages(List<StageRow> rows) {
         Map<String, LifeStage> stages = stageRepository.findAll().stream()
                 .collect(Collectors.toMap(LifeStage::getCode, Function.identity()));
@@ -346,7 +530,8 @@ public class CareGuidelineImportService {
                 "items", originalName(files.items(), "items.csv"),
                 "standards", originalName(files.standards(), "standards.csv"),
                 "stageThresholds", originalName(files.stageThresholds(), "stage_thresholds.csv"),
-                "descriptions", originalName(files.descriptions(), "descriptions.csv"));
+                "descriptions", originalName(files.descriptions(), "descriptions.csv"),
+                ENVIRONMENTS, originalName(files.environments(), "environments.csv"));
         return issues.stream().map(issue -> new ImportValidationIssue(
                 names.getOrDefault(issue.file(), issue.file()), issue.row(), issue.column(), issue.code(), issue.message()))
                 .toList();
@@ -421,5 +606,7 @@ public class CareGuidelineImportService {
             boolean defaultEnabled, String evidenceLevel, String evidenceSourceLabel, String sourceRefs) {}
     private record ThresholdRow(String speciesCode, String sex, BigDecimal refWeightG,
             int minAgeMonths, int hatchAdultAgeMonths) {}
+    private record EnvironmentRow(String speciesCode, String code, BigDecimal min, BigDecimal max,
+            String unit, String description, String evidenceLevel, String sourceLabel, String sourceRefs) {}
     private record DescriptionRow(String descriptionKey, String speciesCode, String itemCode, String descriptionText) {}
 }

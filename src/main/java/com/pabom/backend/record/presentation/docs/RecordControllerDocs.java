@@ -36,7 +36,7 @@ public interface RecordControllerDocs {
         @Parameter(description="1~50", example="20") int size,
         @Parameter(hidden=true) AuthUser authUser, @Parameter(hidden=true) HttpServletRequest servletRequest);
 
-    @Operation(summary="직접 기록 추가", description="관리 일정 없이도 생성되며 recordType=DONE, source=MANUAL입니다.", security=@SecurityRequirement(name=SwaggerConfig.AUTHORIZATION), requestBody=@io.swagger.v3.oas.annotations.parameters.RequestBody(required=true, content=@Content(schema=@Schema(implementation=CreateRecordRequest.class), examples=@ExampleObject(value=CREATE_REQUEST))))
+    @Operation(summary="직접 기록 추가", description="관리 일정 없이도 생성되며 recordType=DONE, source=MANUAL입니다. 저장 성공 시 서버가 EV-12를 기록합니다. 선택 uxDurationMs는 0~600000이며 생략하면 이벤트의 duration_ms를 비웁니다. backdated는 서비스 날짜가 지난 기록을 표시합니다. 멱등 재시도에는 이벤트를 추가하지 않습니다.", security=@SecurityRequirement(name=SwaggerConfig.AUTHORIZATION), requestBody=@io.swagger.v3.oas.annotations.parameters.RequestBody(required=true, content=@Content(schema=@Schema(implementation=CreateRecordRequest.class), examples=@ExampleObject(value=CREATE_REQUEST))))
     @ApiResponses({
         @ApiResponse(responseCode="201", description="생성 성공", content=@Content(schema=@Schema(implementation=OpenApiSchemas.RecordMutationEnvelope.class), examples={@ExampleObject(name="일정 없음",value=CREATE_SUCCESS),@ExampleObject(name="일정 있음",value=CREATE_WITH_ROUTINE_SUCCESS)})),
         @ApiResponse(responseCode="400", description="요청 검증 실패", content=@Content(schema=@Schema(implementation=OpenApiSchemas.ErrorEnvelope.class), examples=@ExampleObject(name="VALIDATION_FAILED",value=VALIDATION_FAILED))),

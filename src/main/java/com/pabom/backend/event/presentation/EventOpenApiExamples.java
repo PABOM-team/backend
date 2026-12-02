@@ -6,24 +6,18 @@ final class EventOpenApiExamples {
             인증은 선택입니다. 유효한 Bearer 토큰으로 인증된 경우 사용자와 연결합니다.
             최대 50개, 본문 최대 65,536바이트가 기본값입니다. deviceId와 sessionId는 각각 기본 분당 60회입니다.
             occurredAt은 오프셋이 있는 ISO-8601 날짜와 시간으로, 수신 시각 기준 과거 7일부터 미래 5분까지 허용합니다.
-            props는 선택이며 생략할 수 있습니다. 아래에 표시된 보류 속성을 보내면 INVALID_PROPS로 거절합니다.
+            props는 선택입니다. 활성 CLIENT 이벤트에 허용하지 않는 속성을 보내면 INVALID_PROPS로 거절합니다.
 
-            | 코드 | 이벤트 | 허용 props |
+            | 코드 | 이벤트 | 수집 주체와 속성 |
             |---|---|---|
-            | EV-01 | page_viewed | screen_id, referrer_screen (SCR-* 문자열) |
-            | EV-04 | pet_registration_started | entry (welcome, pets, handover, today_empty) |
-            | EV-06 | routine_reviewed | changed_count (0 이상 정수) |
-            | EV-08 | today_viewed | due_count, overdue_count, done_count, report_count (0 이상 정수) |
-            | EV-09 | task_check_opened | routine_id (양의 정수), item_code (관리 항목 코드) |
-            | EV-13 | history_viewed | filter_item (관리 항목 코드), 보류: filter_pet, filter_period |
-            | EV-14 | record_detail_opened | item_code (관리 항목 코드), age_days (0 이상 정수) |
-            | EV-17 | report_prep_viewed | days_left (정수), 보류: report_type |
-            | EV-18 | report_field_copied | 보류: report_type, field |
-            | EV-19 | wims_link_clicked | 보류: report_type |
-            | EV-22 | handover_card_viewed | logged_in (Boolean) |
-            | EV-24 | legal_guide_viewed | 보류: entry |
+            | EV-04 | pet_registration_started | CLIENT · entry (welcome, pets, handover, today_empty) |
+            | EV-08 | today_viewed | CLIENT · due_count, overdue_count, done_count, report_count (0 이상 정수) |
 
-            미등록 이벤트와 서버 이벤트는 UNKNOWN_EVENT로 거절합니다. 발생 시각 범위 밖은 OUT_OF_RANGE입니다.
+            | EV-10 | task_completed | SERVER · API-41의 할 일 완료 성공 시 |
+            | EV-12 | record_created_manual | SERVER · API-51의 직접 기록 생성 성공 시 |
+
+            이 API는 EV-04와 EV-08만 저장합니다. 비활성 이벤트, 미등록 이벤트, 모든 SERVER 이벤트는
+            UNKNOWN_EVENT로 항목별 거절하며 같은 묶음의 유효한 이벤트는 처리합니다. 발생 시각 범위 밖은 OUT_OF_RANGE입니다.
             """;
 
     static final String REQUEST = """

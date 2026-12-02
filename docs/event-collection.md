@@ -6,34 +6,34 @@
 
 ## 이벤트 정의
 
-속성은 선택이다. 보류 속성을 CLIENT 요청에 포함하면 해당 항목은 `INVALID_PROPS`로 거절된다. 정의만 있는 SERVER 이벤트는 연동 전까지 자동 생성되지 않는다.
+신규 저장은 CLIENT EV-04·EV-08과 SERVER EV-10·EV-12의 4개다. 기존 24개 정의와 이미 저장한 행은 보존한다. 속성은 선택이다. 활성 CLIENT 이벤트의 허용되지 않은 속성은 `INVALID_PROPS`다.
 
-| ID | 이벤트 | 주체 | 발생 조건 | 속성 및 현재 수집 상태 |
-|---|---|---|---|---|
-| EV-01 | `page_viewed` | CLIENT | 화면 진입 | `screen_id`, `referrer_screen` |
-| EV-02 | `login_succeeded` | SERVER | OAuth 로그인 성공 | `is_new_user` |
-| EV-03 | `signup_completed` | SERVER | 약관 동의로 가입 완료 | `marketing_opt_in` |
-| EV-04 | `pet_registration_started` | CLIENT | 개체 등록 첫 화면 진입 | `entry`는 `welcome`, `pets`, `handover`, `today_empty` |
-| EV-05 | `pet_registered` | SERVER | 개체 등록 성공 | `species_code`, `stage_certainty`, `has_photo`. `acquisition_type` 미수집 |
-| EV-06 | `routine_reviewed` | CLIENT | 등록 직후 일정 확인 | `changed_count` |
-| EV-07 | `routine_modified` | SERVER | 일정 주기 또는 활성 상태 변경 | `item_code`, 제공된 `reason_code`. `change_type` 미수집 |
-| EV-08 | `today_viewed` | CLIENT | 오늘 할 일 표시 완료 | `due_count`, `overdue_count`, `done_count`, `report_count` |
-| EV-09 | `task_check_opened` | CLIENT | 체크 시트 열림 또는 원탭 체크 시작 | 양의 정수 `routine_id`, `item_code` |
-| EV-10 | `task_completed` | SERVER | 할 일 완료 저장 성공 | `item_code`, `outcome`, `has_value`, `duration_ms` |
-| EV-11 | `task_deferred` | SERVER | 건너뛰기 또는 미루기 성공 | `item_code`, `type`은 `skip` 또는 `postpone`. `days` 미수집 |
-| EV-12 | `record_created_manual` | SERVER | 직접 기록 저장 성공 | `item_code`, `backdated`, `duration_ms` |
-| EV-13 | `history_viewed` | CLIENT | 이력 표시 또는 필터 변경 | `filter_item`. `filter_pet`, `filter_period` 보류 |
-| EV-14 | `record_detail_opened` | CLIENT | 기록 상세 열기 | `item_code`, 0 이상 정수 `age_days` |
-| EV-15 | `record_changed` | SERVER | 기록 정정·삭제·복구 성공 | `change_type`은 `edit`, `delete`, `restore`. `fields` 미수집 |
-| EV-16 | `report_task_created` | SERVER | 신고 할 일 생성 | `report_type`, `trigger`. 정의만 등록 |
-| EV-17 | `report_prep_viewed` | CLIENT | 신고 준비 화면 열기 | 음수를 허용하는 정수 `days_left`. `report_type` 보류 |
-| EV-18 | `report_field_copied` | CLIENT | 신고 준비 필드 복사 | `report_type`, `field` 보류 |
-| EV-19 | `wims_link_clicked` | CLIENT | 야생동물종합관리시스템 링크 열기 | `report_type` 보류 |
-| EV-20 | `report_status_changed` | SERVER | 신고 상태 변경 | `report_type`, `from`, `to`. 정의만 등록 |
-| EV-21 | `handover_card_created` | SERVER | 인계 카드 생성 | `include_routines`, `include_history_days`. 정의만 등록 |
-| EV-22 | `handover_card_viewed` | CLIENT | 인계 카드 미리보기 열기 | Boolean `logged_in` |
-| EV-23 | `handover_card_accepted` | SERVER | 인계 카드 수락 | 속성 없음. 정의만 등록 |
-| EV-24 | `legal_guide_viewed` | CLIENT | 신고 제도 안내 화면 열기 | `entry` 보류 |
+| ID | 이벤트 | 주체 | 발생 조건 | 속성 | 신규 저장 |
+|---|---|---|---|---|---|
+| EV-01 | `page_viewed` | CLIENT | 화면 진입 | `screen_id`, `referrer_screen` | 비활성 |
+| EV-02 | `login_succeeded` | SERVER | OAuth 로그인 성공 | `is_new_user` | 비활성 |
+| EV-03 | `signup_completed` | SERVER | 약관 동의로 가입 완료 | `marketing_opt_in` | 비활성 |
+| EV-04 | `pet_registration_started` | CLIENT | 개체 등록 첫 화면 진입 | `entry`는 `welcome`, `pets`, `handover`, `today_empty` | 활성 |
+| EV-05 | `pet_registered` | SERVER | 개체 등록 성공 | `species_code`, `stage_certainty`, `has_photo`. `acquisition_type` 미수집 | 비활성 |
+| EV-06 | `routine_reviewed` | CLIENT | 등록 직후 일정 확인 | `changed_count` | 비활성 |
+| EV-07 | `routine_modified` | SERVER | 일정 주기 또는 활성 상태 변경 | `item_code`, 제공된 `reason_code`. `change_type` 미수집 | 비활성 |
+| EV-08 | `today_viewed` | CLIENT | 오늘 할 일 표시 완료 | `due_count`, `overdue_count`, `done_count`, `report_count` | 활성 |
+| EV-09 | `task_check_opened` | CLIENT | 체크 시트 열림 또는 원탭 체크 시작 | 양의 정수 `routine_id`, `item_code` | 비활성 |
+| EV-10 | `task_completed` | SERVER | 할 일 완료 저장 성공 | `item_code`, `outcome`, `has_value`, `duration_ms` | 활성 |
+| EV-11 | `task_deferred` | SERVER | 건너뛰기 또는 미루기 성공 | `item_code`, `type`은 `skip` 또는 `postpone`. `days` 미수집 | 비활성 |
+| EV-12 | `record_created_manual` | SERVER | 직접 기록 저장 성공 | `item_code`, `backdated`, `duration_ms` | 활성 |
+| EV-13 | `history_viewed` | CLIENT | 이력 표시 또는 필터 변경 | `filter_item`. `filter_pet`, `filter_period` 보류 | 비활성 |
+| EV-14 | `record_detail_opened` | CLIENT | 기록 상세 열기 | `item_code`, 0 이상 정수 `age_days` | 비활성 |
+| EV-15 | `record_changed` | SERVER | 기록 정정·삭제·복구 성공 | `change_type`은 `edit`, `delete`, `restore`. `fields` 미수집 | 비활성 |
+| EV-16 | `report_task_created` | SERVER | 신고 할 일 생성 | `report_type`, `trigger`. 정의만 등록 | 비활성 |
+| EV-17 | `report_prep_viewed` | CLIENT | 신고 준비 화면 열기 | 음수를 허용하는 정수 `days_left`. `report_type` 보류 | 비활성 |
+| EV-18 | `report_field_copied` | CLIENT | 신고 준비 필드 복사 | `report_type`, `field` 보류 | 비활성 |
+| EV-19 | `wims_link_clicked` | CLIENT | 야생동물종합관리시스템 링크 열기 | `report_type` 보류 | 비활성 |
+| EV-20 | `report_status_changed` | SERVER | 신고 상태 변경 | `report_type`, `from`, `to`. 정의만 등록 | 비활성 |
+| EV-21 | `handover_card_created` | SERVER | 인계 카드 생성 | `include_routines`, `include_history_days`. 정의만 등록 | 비활성 |
+| EV-22 | `handover_card_viewed` | CLIENT | 인계 카드 미리보기 열기 | Boolean `logged_in` | 비활성 |
+| EV-23 | `handover_card_accepted` | SERVER | 인계 카드 수락 | 속성 없음. 정의만 등록 | 비활성 |
+| EV-24 | `legal_guide_viewed` | CLIENT | 신고 제도 안내 화면 열기 | `entry` 보류 | 비활성 |
 
 ## API-90 클라이언트 연동
 
@@ -68,8 +68,9 @@
 ```
 
 - 배치당 1~50건, 실제 본문 기본 최대 65,536바이트, 기기와 세션 각각 기본 분당 60회 제한을 적용한다. 구조 검증은 `400 VALIDATION_FAILED`, 크기 초과는 `413 EVENT_BATCH_TOO_LARGE`, 요청 횟수 초과는 `429 RATE_LIMITED`다.
-- 이벤트마다 CLIENT 유형과 속성의 허용 키·타입을 검증한다. 화면 코드는 `SCR-*`, 관리 항목 코드는 기존 카탈로그 값을 사용한다. 카운트는 0 이상 정수다. 시각은 수신 기준 과거 7일~미래 5분 범위를 포함한다.
-- 개별 거절 사유는 `UNKNOWN_EVENT`, `INVALID_PROPS`, `OUT_OF_RANGE`다. 배치 구조가 유효하면 전부 거절된 경우도 202다. `accepted + duplicated + rejected.length`는 요청 항목 수와 같다.
+- 활성 CLIENT 이벤트의 속성에 대해 허용 키·타입을 검증한다. 화면 코드는 `SCR-*`, 관리 항목 코드는 기존 카탈로그 값을 사용한다. 카운트는 0 이상 정수다. 시각은 수신 기준 과거 7일~미래 5분 범위를 포함한다.
+- 개별 거절 사유는 `UNKNOWN_EVENT`, `INVALID_PROPS`, `OUT_OF_RANGE`다. 비활성, 미등록 또는 SERVER 이벤트는 `UNKNOWN_EVENT`로 거절하며 함께 들어온 유효한 CLIENT 이벤트는 처리한다. 배치 구조가 유효하면 전부 거절된 경우도 202다. `accepted + duplicated + rejected.length`는 요청 항목 수와 같다.
+- 202와 함께 `UNKNOWN_EVENT`로 거절된 항목은 전송 큐에서 종료한다. 이후 같은 ID로 비활성 이벤트를 다시 보내도 저장되지 않는다.
 - 네트워크 오류로 동일 행동을 재전송할 때 같은 `eventId`를 사용한다. 정상 처리한 UUID는 DB UNIQUE로 재저장을 막는다. EV-08을 날짜나 카운트 변경으로 다시 수집할 때는 새 행동에 새 UUID를 부여한다.
 - 이름·메모·토큰·인계 코드·URL 같은 자유 입력은 이벤트 속성으로 보내지 않는다. 서버는 요청·속성 원문을 로그에 기록하지 않는다.
 
@@ -79,7 +80,7 @@ API-41 `POST /api/v1/routines/{routineId}/complete`의 `durationMs`는 기록 �
 
 API-51 `POST /api/v1/records`는 기존 `uxDurationMs`를 사용한다. 허용 범위는 0~600,000ms다. FE와 측정 시작·종료 기준을 합의한 뒤 동일한 기준으로 값을 수집한다. 이 값은 기존 요청 해시에 포함되므로 재시도에는 최초 값을 유지한다. 같은 `clientRequestId`에서 값만 변경하면 `409 CLIENT_REQUEST_ID_REUSED`다.
 
-두 API는 전달된 0ms를 보존하고 `null`·생략 시 `duration_ms`를 생략한다. 서버 응답 시간은 대입하지 않는다. 로그인, 가입, 개체 등록, 일정 변경·완료·건너뛰기·미루기, 직접 기록·변경은 `ServerEventRecorder`로 업무와 같은 트랜잭션에서 기록한다. 업무 실패나 롤백은 성공 이벤트도 취소한다. 기존 멱등 응답 경로는 이벤트를 추가하지 않는다.
+두 API는 전달된 0ms를 보존하고 `null`·생략 시 `duration_ms`를 생략한다. 서버 응답 시간은 대입하지 않는다. 할 일 완료와 직접 기록 성공에 한해 `ServerEventRecorder`가 업무와 같은 트랜잭션에서 EV-10·EV-12를 저장한다. 로그인·가입·개체 등록·일정 변경·미루기·기록 정정 등의 기존 업무는 정상 처리되며 비활성 이벤트 저장만 건너뛴다. 업무 실패나 롤백은 성공 이벤트도 취소한다. 기존 멱등 응답 경로는 이벤트를 추가하지 않는다.
 
 ## 저장 구조
 
@@ -112,6 +113,8 @@ curl --fail-with-body -H "Authorization: Bearer ${ADMIN_ACCESS_TOKEN}" \
 
 ### events CSV
 
+기간 조건에 맞으면 과거에 저장된 비활성 이벤트도 다운로드에 포함된다.
+
 ```csv
 event_uid,event_name,source,user_key,device_id,session_id,screen_id,props_json,occurred_at_kst,received_at_kst
 550e8400-e29b-41d4-a716-446655440003,today_viewed,CLIENT,u_example,550e8400-e29b-41d4-a716-446655440001,550e8400-e29b-41d4-a716-446655440002,SCR-H01,"{""due_count"":3}",2026-11-16T09:00:00+09:00,2026-11-16T09:00:01+09:00
@@ -120,6 +123,8 @@ event_uid,event_name,source,user_key,device_id,session_id,screen_id,props_json,o
 이벤트 UUID·이름·수집 주체, 사용자 가명 키, 클라이언트 기기·세션·화면 코드, 속성 JSON, 발생·수신 시각 순서다. 속성이 없으면 유효한 JSON 리터럴 `null`을 출력한다. 발생 시각과 내부 ID 오름차순이며 시각은 ISO-8601 KST 오프셋을 포함한다.
 
 ### metrics CSV
+
+M-01~M-03은 기존부터 EV-04·EV-08·EV-10·EV-12를 기반으로 계산한다. 과거 EV-13의 `history_viewed_count`와 CSV 헤더는 호환성을 위해 유지한다.
 
 ```csv
 user_key,cohort,m01_seconds,m01_within_180s,m02_median_ms,m02_count,m02_within_10s_ratio,m03_active_days_w1,m03_active_days_w2,m03_meets_3days,history_viewed_count
@@ -158,4 +163,6 @@ git diff --check
 
 통합 테스트는 H2 MySQL 호환 모드에서 Flyway, API-90 회귀와 API-91의 권한·날짜·CSV·집계를 검증한다. 실제 MySQL 엔진 검증은 별도로 수행한다.
 
-BR-33에서 반복 등록 매칭, 익명→로그인 연결, EV-09→EV-10 매칭, M-02 측정 구간, 사용자별 테스트 시작일·주차, 두 주의 달성 판정 및 참여자 선정 기준을 확정해야 한다. 신고 및 인계 카드 기능이 구현되면 실제 업무 저장이 성공한 지점에서 EV-16·20·21·23을 `ServerEventRecorder`에 연결한다. 안전한 코드 값과 트랜잭션·멱등 경계를 확인한 뒤 속성을 수집한다.
+BR-33에서 반복 등록 매칭, 익명→로그인 연결, EV-09→EV-10 매칭, M-02 측정 구간, 사용자별 테스트 시작일·주차, 두 주의 달성 판정 및 참여자 선정 기준을 확정해야 한다. 이벤트 재활성화가 승인되면 `EventCollectionPolicy`의 허용 목록을 수정하고 CLIENT/SERVER 경로의 저장·중복·롤백 테스트를 갱신한다. SERVER 이벤트는 성공한 업무 트랜잭션의 호출이 필요하다.
+
+EV-04의 대문자 entry 제안, EV-08의 `view_date` 추가와 `report_count` 제외, platform, 로그인 필수, clock_skew는 확정 전까지 기존 계약을 사용한다. 값을 생략하면 속성에 임의로 0을 채우지 않는다. 직접 기록의 `backdated`는 KST 서비스 날짜가 저장일보다 앞선 경우다. 1시간 기준, API-41과 API-51의 소요 시간 상한 통일 및 범위 초과값의 지표 제외 정책도 확정이 필요하다. `account_type` 적용과 기존 사용자 이관은 계정 매핑 및 지표 포함 기준 승인 이후 진행한다.
