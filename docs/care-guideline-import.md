@@ -2,13 +2,42 @@
 
 API-92 `POST /api/v1/admin/care-standards/import`는 ADMIN Bearer 인증과 `multipart/form-data`를 사용한다. `stages`, `items`, `standards`, `stageThresholds`, `descriptions`는 필수 파트다. `environments`는 선택 파트이며 기존 5개만 제출하면 `counts.environments`는 0이다. 환경 파일을 추가하면 다른 기준표와 같은 트랜잭션에서 저장한다.
 
+## 기존 게시 버전에 환경 CSV 한 개 적재
+
+`POST /api/v1/admin/care-standards/environments/import`는 환경 기준표가 비어 있는 기존 PUBLISHED 버전에 환경 행을 최초 1회 추가한다. 버전, 게시 상태, 적용일, 관리 기준과 개체의 루틴·기록은 유지된다. 새 버전을 등록하거나 성장 단계별 관리 기준 자체를 갱신할 경우에는 기존 API-92의 전체 적재를 사용한다.
+
+1. 배포 후 [개발 서버 Swagger](https://dev.api.pabom.app/swagger-ui/index.html)를 열고 `Authorize`에서 ADMIN Access Token으로 인증한다.
+2. **기존 게시 버전에 환경 기준표 최초 적재**의 `Try it out`에서 `versionLabel=1.2`, `mode=DRY_RUN`을 입력한다. `environments`에 `pabom_v1_2_environments_DRAFT.csv` 한 개를 첨부한다. 파일명의 DRAFT는 게시 상태와 무관하다.
+3. `success.data.valid=true`, `persisted=false`, `environmentsCount=17`을 확인한다. 동일 라벨과 파일을 사용해 `mode=COMMIT`을 실행하면 서버가 모든 검증을 다시 수행하고 환경 행을 한 트랜잭션으로 저장한다. 성공 응답은 `persisted=true`다. 행 수는 CSV에 따라 결정된다.
+4. `GET /api/v1/species/{speciesId}/care-standards`의 `guidelineVersion`이 `1.2`인지 확인한다. 원본 파일 기준 `environments`는 레오파드 게코 6개, 크레스티드 게코 6개, 볼파이톤 5개다. 다른 버전이 적용 중이면 API-11은 해당 적용 버전의 환경 기준을 반환한다.
+
+`versionLabel`과 `mode`는 쿼리 파라미터다. multipart 파트는 `environments` 하나다. 이 경로는 `publish`, `effectiveFrom`을 사용하지 않는다.
+
+```bash
+CSV=src/docs/care-guidelines/v1_2/pabom_v1_2_environments_DRAFT.csv
+BASE_URL=https://dev.api.pabom.app
+
+import_environments() {
+  curl --fail-with-body --request POST \
+    --header "Authorization: Bearer ${ADMIN_ACCESS_TOKEN}" \
+    --form "environments=@${CSV};type=text/csv" \
+    "${BASE_URL}/api/v1/admin/care-standards/environments/import?versionLabel=1.2&mode=${1}"
+}
+
+import_environments DRY_RUN
+# 검증 결과를 확인한 뒤 관리자가 실행한다.
+import_environments COMMIT
+```
+
+대상 버전이 없으면 404 `GUIDELINE_VERSION_NOT_FOUND`, 미게시 상태면 409 `GUIDELINE_VERSION_NOT_PUBLISHED`다. 환경 행이 하나라도 있으면 두 모드 모두 409 `ENVIRONMENT_STANDARDS_ALREADY_IMPORTED`를 반환한다. 앞선 Dry Run이 성공했어도 다른 요청이 먼저 적재했다면 COMMIT이 거절된다. CSV 오류는 400 `GUIDELINE_IMPORT_INVALID`의 `details.errors`에서 파일명·행·컬럼별로 확인한다. `details.counts.environments`는 유효한 환경 행 수이며 다른 CSV 항목의 수는 0이다.
+
 ## 환경 CSV 작성
 
 헤더는 아래 순서를 그대로 사용한다. 파일당 최대 2MB이며 UTF-8 BOM을 허용한다. 쉼표, 따옴표, 개행이 포함된 값은 큰따옴표로 감싸고 내부 큰따옴표는 두 번 적는다. 원문 문구와 출처 문자열은 그대로 저장한다.
 
 | 컬럼 | 필수 | 검증 |
 |---|---|---|
-| `species_code` | 예 | 종 카탈로그에 존재하고, 동일 제출의 `standards`에 해당 종의 JUVENILE·ADULT 기준이 있어야 한다. |
+| `species_code` | 예 | 종 카탈로그에 존재하고, 대상 버전에 해당 종의 JUVENILE·ADULT 기준이 있어야 한다. 전체 적재는 동봉한 `standards`를, 단독 적재는 저장된 관리 기준을 확인한다. |
 | `environment_code` | 예 | 영문 대문자로 시작하는 대문자·숫자·밑줄 1~50자. 버전과 종 안에서 고유하다. |
 | `min_value`, `max_value` | 범위형 | 정수부 15자리, 소수부 4자리 이내. 양 끝 값은 함께 입력하며 최솟값은 최댓값 이하여야 한다. `DAY_TEMP`, `NIGHT_TEMP`, `HUMIDITY`에는 필수다. 백분율은 0~100이다. |
 | `unit` | 범위형 및 온도·습도 | `C` 또는 `%`. 온도 코드는 `C`, 습도 코드는 `%`를 사용한다. 안내형 행에는 단위를 생략할 수 있다. |
@@ -23,7 +52,7 @@ API-92 `POST /api/v1/admin/care-standards/import`는 ADMIN Bearer 인증과 `mul
 
 | v1.2가 등록된 경우 | 처리 |
 |---|---|
-| 기존 v1.2에 환경만 추가 | `environments`만 보내면 필수 파트 누락으로 400 `VALIDATION_FAILED`가 반환된다. 6개를 제출해도 `versionLabel=1.2`가 이미 등록돼 있으면 409 `GUIDELINE_VERSION_DUPLICATED`가 반환된다. |
+| 기존 v1.2에 환경만 추가 | 환경 행이 없으면 위의 단독 적재 경로를 사용한다. 기존 API-92에 같은 라벨로 전체 파일을 다시 제출하면 409 `GUIDELINE_VERSION_DUPLICATED`가 반환된다. |
 | 승인된 신규 버전에 전체 적재 | 원본을 보존하고 사본 6개를 준비한다. `standards`, `stageThresholds`, `descriptions`, `environments`의 `guideline_version`만 승인된 라벨로 맞춘다. 수치·문구를 검토한 뒤 Dry Run과 COMMIT을 수행한다. |
 
 `publish=false`가 기본이며 COMMIT으로 등록하면 DRAFT다. 현재 API에서 이미 등록한 DRAFT를 게시하는 경로는 없다. 게시할 파일은 **미등록 라벨에 동일한 게시 파라미터로 DRY_RUN 후, 승인 시 COMMIT**한다. `publish=true`에는 `effectiveFrom`이 필요하다. 환경을 포함하는 게시 요청에는 카탈로그 전체 종의 JUVENILE·ADULT 기준이 있어야 한다. API-11은 KST 기준 적용일이 지난 최신 PUBLISHED 버전을 사용한다. 이미 게시에 사용한 적용일은 400 `GUIDELINE_IMPORT_INVALID`로 반환하며 오류 위치는 `request.effectiveFrom`이다.

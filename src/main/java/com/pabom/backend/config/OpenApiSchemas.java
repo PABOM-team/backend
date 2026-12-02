@@ -12,6 +12,7 @@ import com.pabom.backend.user.presentation.response.UserProfileResponse;
 import com.pabom.backend.record.presentation.response.AlbumResponse;
 import com.pabom.backend.record.presentation.response.AlbumSummaryResponse;
 import com.pabom.backend.record.presentation.response.*;
+import com.pabom.backend.careguideline.presentation.response.CareEnvironmentImportResponse;
 import com.pabom.backend.careguideline.presentation.response.CareGuidelineImportResponse;
 import com.pabom.backend.careguideline.application.result.SpeciesCareStandardsResult;
 import com.pabom.backend.careguideline.application.result.PetRoutineResult;
@@ -121,6 +122,11 @@ public final class OpenApiSchemas {
     public record CareGuidelineImportEnvelope(ResultType resultType, CareGuidelineImportSuccess success,
             @Schema(nullable = true) ErrorData error, MetaData meta) {}
     public record CareGuidelineImportSuccess(CareGuidelineImportResponse data) {}
+
+    @Schema(name = "CareEnvironmentImportApiResponse")
+    public record CareEnvironmentImportEnvelope(ResultType resultType, CareEnvironmentImportSuccess success,
+            @Schema(nullable = true) ErrorData error, MetaData meta) {}
+    public record CareEnvironmentImportSuccess(CareEnvironmentImportResponse data) {}
 
     @Schema(name = "SpeciesCareStandardsApiResponse")
     public record SpeciesCareStandardsEnvelope(ResultType resultType, SpeciesCareStandardsSuccess success,
