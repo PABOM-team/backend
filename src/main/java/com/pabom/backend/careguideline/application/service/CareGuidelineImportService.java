@@ -31,6 +31,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @RequiredArgsConstructor
@@ -88,12 +89,7 @@ public class CareGuidelineImportService {
         requireNewVersion(normalizedVersion);
 
         List<ImportValidationIssue> issues = new ArrayList<>();
-        if (normalizedVersion == null || normalizedVersion.isEmpty() || normalizedVersion.length() > 100) {
-            issues.add(issue("request", null, "versionLabel", "INVALID_VALUE", "versionLabel은 1~100자여야 합니다."));
-        } else if (!normalizedVersion.equals(normalizedVersion.trim())) {
-            issues.add(issue("request", null, "versionLabel", "INVALID_VALUE", "versionLabel 앞뒤에 공백을 사용할 수 없습니다."));
-        }
-        if (mode == null) issues.add(issue("request", null, "mode", "REQUIRED_VALUE", "mode는 필수입니다."));
+        validateImportParameters(normalizedVersion, mode, issues);
         if (publish && effectiveFrom == null) {
             issues.add(issue("request", null, "effectiveFrom", "REQUIRED_VALUE", "게시할 때 effectiveFrom은 필수입니다."));
         }
@@ -176,12 +172,84 @@ public class CareGuidelineImportService {
                 row.speciesCode() == null ? null : species.get(row.speciesCode()).getId(),
                 persistedItems.get(row.itemCode()).getId(), row.descriptionText())).toList());
         if (!environments.isEmpty()) {
-            environmentRepository.saveAll(environments.stream().map(row -> CareEnvironmentStandard.of(
-                    version.getId(), species.get(row.speciesCode()).getId(), row.code(),
-                    ENVIRONMENT_NAMES.getOrDefault(row.code(), row.code()), row.min(), row.max(),
-                    row.unit(), row.description(), row.evidenceLevel(), row.sourceLabel(), row.sourceRefs())).toList());
+            saveEnvironments(version.getId(), species, environments);
         }
         return new CareGuidelineImportResponse(normalizedVersion, mode, true, true, status, counts);
+    }
+
+    // 환경 기준표 전체가 한 단위이므로 저장 도중 오류가 나면 그 버전에 추가한 모든 행을 롤백한다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public CareEnvironmentImportResponse importEnvironments(Long userId, String versionLabel,
+            CareGuidelineImportMode mode, MultipartFile file) {
+        requireAdmin(userId);
+        List<ImportValidationIssue> issues = new ArrayList<>();
+        validateImportParameters(versionLabel, mode, issues);
+        requireValidEnvironmentImport(file, 0, issues);
+
+        boolean commit = mode == CareGuidelineImportMode.COMMIT;
+        // 대상 버전만 잠가 서로 다른 코드의 동시 추가도 막는다. 신규 버전을 만드는 API-92의 단계 잠금은 필요하지 않다.
+        CareGuidelineVersion version = (commit ? versionRepository.findByVersionLabelForUpdate(versionLabel)
+                : versionRepository.findByVersionLabel(versionLabel))
+                .filter(row -> row.getVersionLabel().equals(versionLabel))
+                .orElseThrow(() -> new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_NOT_FOUND));
+
+        // Dry Run 이후 다른 요청이 먼저 저장할 수 있어, COMMIT은 잠금 획득 뒤에도 같은 검증을 수행한다.
+        if (version.getStatus() != GuidelineVersionStatus.PUBLISHED) {
+            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_VERSION_NOT_PUBLISHED);
+        }
+        // 이미 일부 데이터가 있어도 공개된 환경 기준을 증분 변경하지 않도록 버전 전체를 기준으로 거절한다.
+        if (environmentRepository.existsByGuidelineVersionId(version.getId())) {
+            throw new BusinessException(CareGuidelineErrorCode.ENVIRONMENT_STANDARDS_ALREADY_IMPORTED);
+        }
+
+        Map<String, Species> species = speciesRepository.findAll().stream()
+                .collect(Collectors.toMap(Species::getCode, Function.identity()));
+        Map<String, Set<String>> stagesBySpecies = persistedStagesBySpecies(version.getId(), species);
+        // 잘못 배치된 따옴표가 안내 문구를 바꾸지 않게 단독 적재에서는 CSV 필드 경계를 엄격하게 검사한다.
+        CsvTable table = parser.parseStrict(ENVIRONMENTS, file, ENVIRONMENT_HEADERS, issues);
+        List<EnvironmentRow> environments = validateEnvironments(table, versionLabel, species, stagesBySpecies, issues);
+        requireValidEnvironmentImport(file, environments.size(), issues);
+
+        if (commit) {
+            // 기존 게시 버전을 참조해 환경 행만 저장한다. 기준 버전, 공용 카탈로그 및 개체의 일정에는 쓰지 않는다.
+            saveEnvironments(version.getId(), species, environments);
+        }
+        return new CareEnvironmentImportResponse(versionLabel, mode, true, commit, environments.size());
+    }
+
+    private Map<String, Set<String>> persistedStagesBySpecies(Long versionId, Map<String, Species> species) {
+        Map<Long, String> stageCodes = stageRepository.findAll().stream()
+                .collect(Collectors.toMap(LifeStage::getId, LifeStage::getCode));
+        Map<Long, Set<String>> stagesBySpeciesId = standardRepository.findAllByGuidelineVersionId(versionId).stream()
+                .collect(Collectors.groupingBy(CareStandard::getSpeciesId, Collectors.mapping(
+                        row -> stageCodes.get(row.getLifeStageId()), Collectors.toSet())));
+        return species.values().stream().filter(row -> stagesBySpeciesId.containsKey(row.getId()))
+                .collect(Collectors.toMap(Species::getCode, row -> stagesBySpeciesId.get(row.getId())));
+    }
+
+    private void requireValidEnvironmentImport(MultipartFile file, int count, List<ImportValidationIssue> issues) {
+        if (!issues.isEmpty()) {
+            throw new BusinessException(CareGuidelineErrorCode.GUIDELINE_IMPORT_INVALID,
+                    new CareGuidelineImportErrorDetails(new CareGuidelineImportResponse.ImportCounts(0, 0, 0, 0, 0, count),
+                            withOriginalFileNames(issues, Map.of(ENVIRONMENTS, originalName(file, "environments.csv")))));
+        }
+    }
+
+    private void validateImportParameters(String versionLabel, CareGuidelineImportMode mode,
+            List<ImportValidationIssue> issues) {
+        if (versionLabel == null || versionLabel.isEmpty() || versionLabel.length() > 100) {
+            issues.add(issue("request", null, "versionLabel", "INVALID_VALUE", "versionLabel은 1~100자여야 합니다."));
+        } else if (!versionLabel.equals(versionLabel.trim())) {
+            issues.add(issue("request", null, "versionLabel", "INVALID_VALUE", "versionLabel 앞뒤에 공백을 사용할 수 없습니다."));
+        }
+        if (mode == null) issues.add(issue("request", null, "mode", "REQUIRED_VALUE", "mode는 필수입니다."));
+    }
+
+    private void saveEnvironments(Long versionId, Map<String, Species> species, List<EnvironmentRow> environments) {
+        environmentRepository.saveAll(environments.stream().map(row -> CareEnvironmentStandard.of(
+                versionId, species.get(row.speciesCode()).getId(), row.code(),
+                ENVIRONMENT_NAMES.getOrDefault(row.code(), row.code()), row.min(), row.max(),
+                row.unit(), row.description(), row.evidenceLevel(), row.sourceLabel(), row.sourceRefs())).toList());
     }
 
     private void requireNewVersion(String versionLabel) {
@@ -532,12 +600,17 @@ public class CareGuidelineImportService {
                 "stageThresholds", originalName(files.stageThresholds(), "stage_thresholds.csv"),
                 "descriptions", originalName(files.descriptions(), "descriptions.csv"),
                 ENVIRONMENTS, originalName(files.environments(), "environments.csv"));
+        return withOriginalFileNames(issues, names);
+    }
+
+    private List<ImportValidationIssue> withOriginalFileNames(List<ImportValidationIssue> issues,
+            Map<String, String> names) {
         return issues.stream().map(issue -> new ImportValidationIssue(
                 names.getOrDefault(issue.file(), issue.file()), issue.row(), issue.column(), issue.code(), issue.message()))
                 .toList();
     }
 
-    private String originalName(org.springframework.web.multipart.MultipartFile file, String fallback) {
+    private String originalName(MultipartFile file, String fallback) {
         return file == null || file.getOriginalFilename() == null || file.getOriginalFilename().isBlank()
                 ? fallback : file.getOriginalFilename();
     }

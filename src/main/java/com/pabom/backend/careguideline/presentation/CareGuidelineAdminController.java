@@ -5,6 +5,7 @@ import com.pabom.backend.careguideline.application.command.CareGuidelineImportFi
 import com.pabom.backend.careguideline.application.service.CareGuidelineImportService;
 import com.pabom.backend.careguideline.domain.type.CareGuidelineImportMode;
 import com.pabom.backend.careguideline.presentation.docs.CareGuidelineAdminControllerDocs;
+import com.pabom.backend.careguideline.presentation.response.CareEnvironmentImportResponse;
 import com.pabom.backend.careguideline.presentation.response.CareGuidelineImportResponse;
 import com.pabom.backend.global.error.*;
 import com.pabom.backend.global.response.ApiResponseBody;
@@ -42,6 +43,19 @@ public class CareGuidelineAdminController implements CareGuidelineAdminControlle
         requireAuthentication(authUser, request);
         CareGuidelineImportResponse response = service.importCsv(authUser.userId(), versionLabel, mode,
                 publish, effectiveFrom, new CareGuidelineImportFiles(stages, items, standards, stageThresholds, descriptions, environments));
+        return ResponseEntity.ok(ApiResponseBody.success(response, request));
+    }
+
+    @Override
+    @PostMapping(value = "/environments/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<ApiResponseBody<CareEnvironmentImportResponse>> importEnvironments(
+            @RequestParam String versionLabel,
+            @RequestParam CareGuidelineImportMode mode,
+            @RequestPart("environments") MultipartFile environments,
+            @AuthenticationPrincipal AuthUser authUser,
+            HttpServletRequest request) {
+        requireAuthentication(authUser, request);
+        CareEnvironmentImportResponse response = service.importEnvironments(authUser.userId(), versionLabel, mode, environments);
         return ResponseEntity.ok(ApiResponseBody.success(response, request));
     }
 

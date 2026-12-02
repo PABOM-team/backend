@@ -15,6 +15,16 @@ public class Utf8CsvParser {
 
     public CsvTable parse(String fileKey, MultipartFile file, List<String> expectedHeaders,
             List<ImportValidationIssue> issues) {
+        return parse(fileKey, file, expectedHeaders, issues, false);
+    }
+
+    public CsvTable parseStrict(String fileKey, MultipartFile file, List<String> expectedHeaders,
+            List<ImportValidationIssue> issues) {
+        return parse(fileKey, file, expectedHeaders, issues, true);
+    }
+
+    private CsvTable parse(String fileKey, MultipartFile file, List<String> expectedHeaders,
+            List<ImportValidationIssue> issues, boolean strictQuotes) {
         if (file == null || file.isEmpty()) {
             issues.add(issue(fileKey, null, null, "FILE_REQUIRED", "CSV 파일이 비어 있습니다."));
             return new CsvTable(expectedHeaders, List.of());
@@ -40,7 +50,7 @@ public class Utf8CsvParser {
         if (text.startsWith("\uFEFF")) text = text.substring(1);
         List<List<String>> records;
         try {
-            records = records(text);
+            records = records(text, strictQuotes);
         } catch (IllegalArgumentException e) {
             issues.add(issue(fileKey, null, null, "INVALID_CSV", e.getMessage()));
             return new CsvTable(expectedHeaders, List.of());
@@ -74,28 +84,37 @@ public class Utf8CsvParser {
         return new CsvTable(actualHeaders, rows);
     }
 
-    private List<List<String>> records(String text) {
+    private List<List<String>> records(String text, boolean strictQuotes) {
         List<List<String>> records = new ArrayList<>();
         List<String> record = new ArrayList<>();
         StringBuilder field = new StringBuilder();
         boolean quoted = false;
+        boolean quoteClosed = false;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             if (quoted) {
                 if (c == '"') {
                     if (i + 1 < text.length() && text.charAt(i + 1) == '"') {
                         field.append('"'); i++;
-                    } else quoted = false;
+                    } else {
+                        quoted = false;
+                        quoteClosed = true;
+                    }
                 } else field.append(c);
-            } else if (c == '"' && field.isEmpty()) {
+            } else if (c == '"' && field.isEmpty() && (!strictQuotes || !quoteClosed)) {
                 quoted = true;
             } else if (c == ',') {
                 record.add(field.toString()); field.setLength(0);
+                quoteClosed = false;
             } else if (c == '\n' || c == '\r') {
                 if (c == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n') i++;
                 record.add(field.toString()); field.setLength(0);
                 records.add(record); record = new ArrayList<>();
+                quoteClosed = false;
             } else {
+                if (strictQuotes && (c == '"' || quoteClosed)) {
+                    throw new IllegalArgumentException("CSV 따옴표 위치가 올바르지 않습니다.");
+                }
                 field.append(c);
             }
         }
