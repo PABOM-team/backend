@@ -3,21 +3,23 @@ package com.pabom.backend.event.presentation;
 final class EventOpenApiExamples {
 
     static final String DESCRIPTION = """
-            인증은 선택입니다. 유효한 Bearer 토큰으로 인증된 경우 사용자와 연결합니다.
-            최대 50개, 본문 최대 65,536바이트가 기본값입니다. deviceId와 sessionId는 각각 기본 분당 60회입니다.
-            occurredAt은 오프셋이 있는 ISO-8601 날짜와 시간으로, 수신 시각 기준 과거 7일부터 미래 5분까지 허용합니다.
-            props는 선택입니다. 활성 CLIENT 이벤트에 허용하지 않는 속성을 보내면 INVALID_PROPS로 거절합니다.
+            로그인한 사용자의 Bearer JWT가 필요합니다. 사용자 ID는 인증 주체로 결정합니다.
+            배치당 1~50건, 본문 최대 65,536바이트, 기기·세션 각각 기본 분당 60회입니다.
+            deviceId, sessionId, eventId는 UUID입니다. appVersion, screenId, platform(IOS/ANDROID)은 선택입니다.
+            occurredAt은 오프셋을 포함한 ISO-8601입니다. 서버 수신 시각과의 차이가 24시간을 초과하면
+            occurred_at을 서버 수신 시각으로 저장하고 clock_skew=true를 기록합니다.
+            props 객체의 미허용 키는 제거합니다. 객체가 아닌 값은 INVALID_PROPS입니다.
 
-            | 코드 | 이벤트 | 수집 주체와 속성 |
+            | 코드 | 이벤트 | 수집 기준 |
             |---|---|---|
-            | EV-04 | pet_registration_started | CLIENT · entry (welcome, pets, handover, today_empty) |
-            | EV-08 | today_viewed | CLIENT · due_count, overdue_count, done_count, report_count (0 이상 정수) |
+            | EV-04 | pet_registration_started | 등록 화면 최초 진입. entry는 WELCOME, PETS_EMPTY, PETS_LIST, HANDOVER 또는 UNKNOWN |
+            | EV-08 | today_viewed | 오늘 화면 최초 데이터 렌더링. due_count, overdue_count, done_count, view_date만 저장하며 잘못되거나 누락된 값은 null |
+            | EV-10 | task_completed | API-41 성공 시 서버가 수집 |
+            | EV-12 | record_created_manual | API-51 성공 시 서버가 수집 |
 
-            | EV-10 | task_completed | SERVER · API-41의 할 일 완료 성공 시 |
-            | EV-12 | record_created_manual | SERVER · API-51의 직접 기록 생성 성공 시 |
-
-            이 API는 EV-04와 EV-08만 저장합니다. 비활성 이벤트, 미등록 이벤트, 모든 SERVER 이벤트는
-            UNKNOWN_EVENT로 항목별 거절하며 같은 묶음의 유효한 이벤트는 처리합니다. 발생 시각 범위 밖은 OUT_OF_RANGE입니다.
+            단순 새로고침·다른 날짜 조회에서는 EV-08을 보내지 않습니다. 재전송은 기존 eventId를 사용합니다.
+            비활성·미등록·SERVER 이벤트는 UNKNOWN_EVENT로 항목별 거절합니다.
+            이벤트 전송 실패와 정상 앱 기능은 독립적으로 처리합니다.
             """;
 
     static final String REQUEST = """
@@ -25,12 +27,13 @@ final class EventOpenApiExamples {
               "deviceId":"550e8400-e29b-41d4-a716-446655440001",
               "sessionId":"550e8400-e29b-41d4-a716-446655440002",
               "appVersion":"1.0.0",
+              "platform":"IOS",
               "events":[
                 {"eventId":"550e8400-e29b-41d4-a716-446655440003","name":"pet_registration_started",
-                 "occurredAt":"2026-11-29T17:30:00+09:00","props":{"entry":"pets"}},
+                 "occurredAt":"2026-11-29T17:30:00+09:00","props":{"entry":"PETS_LIST"}},
                 {"eventId":"550e8400-e29b-41d4-a716-446655440004","name":"today_viewed",
                  "occurredAt":"2026-11-29T17:32:22+09:00","screenId":"SCR-H01",
-                 "props":{"due_count":3,"overdue_count":0,"done_count":1,"report_count":0}}
+                 "props":{"due_count":3,"overdue_count":0,"done_count":1,"view_date":"2026-11-29"}}
               ]
             }
             """;
@@ -55,8 +58,7 @@ final class EventOpenApiExamples {
     static final String PARTIAL = SUCCESS_START + """
             {"accepted":1,"duplicated":1,"rejected":[
               {"eventId":"550e8400-e29b-41d4-a716-446655440005","reason":"UNKNOWN_EVENT"},
-              {"eventId":"550e8400-e29b-41d4-a716-446655440006","reason":"INVALID_PROPS"},
-              {"eventId":"550e8400-e29b-41d4-a716-446655440007","reason":"OUT_OF_RANGE"}
+              {"eventId":"550e8400-e29b-41d4-a716-446655440006","reason":"INVALID_PROPS"}
             ]}
             """ + SUCCESS_END;
     static final String REJECTED = SUCCESS_START + """
@@ -74,6 +76,18 @@ final class EventOpenApiExamples {
             {"code":"RATE_LIMITED","message":"이벤트 전송 요청이 너무 많습니다.","details":null},
             """ + META;
 
+    static final String AUTH_REQUIRED = FAIL_START + """
+            {"code":"AUTH_REQUIRED","message":"인증이 필요합니다.","details":null},
+            """ + META;
+    static final String TOKEN_INVALID = FAIL_START + """
+            {"code":"TOKEN_INVALID","message":"Access Token이 유효하지 않습니다.","details":null},
+            """ + META;
+    static final String TOKEN_EXPIRED = FAIL_START + """
+            {"code":"TOKEN_EXPIRED","message":"Access Token이 만료되었습니다.","details":null},
+            """ + META;
+    static final String USER_WITHDRAWN = FAIL_START + """
+            {"code":"USER_WITHDRAWN","message":"탈퇴한 사용자입니다.","details":null},
+            """ + META;
     private EventOpenApiExamples() {
     }
 }

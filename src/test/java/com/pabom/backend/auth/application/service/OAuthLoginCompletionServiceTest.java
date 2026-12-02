@@ -11,6 +11,8 @@ import com.pabom.backend.auth.infrastructure.token.TokenType;
 import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.entity.RefreshToken;
+import com.pabom.backend.user.domain.type.AccountType;
+import com.pabom.backend.user.domain.type.UserRole;
 import com.pabom.backend.user.domain.type.UserStatus;
 import com.pabom.backend.user.infrastructure.persistence.RefreshTokenJpaRepository;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
@@ -53,6 +55,9 @@ class OAuthLoginCompletionServiceTest {
         assertThat(result.isNewUser()).isTrue();
         assertThat(result.refreshToken()).isNull();
         assertThat(result.user().getStatus()).isEqualTo(UserStatus.PENDING_TERMS);
+        assertThat(result.user().getRole()).isEqualTo(UserRole.USER);
+        assertThat(userRepository.findById(result.user().getId()).orElseThrow().getAccountType())
+                .isEqualTo(AccountType.GENERAL);
         assertThat(result.user().getNickname()).matches("파봄 사용자\\d{4}");
         assertThat(refreshTokenRepository.count()).isZero();
         assertThat(tokenProvider.validateAndGetUserId(result.token(), TokenType.SIGNUP))

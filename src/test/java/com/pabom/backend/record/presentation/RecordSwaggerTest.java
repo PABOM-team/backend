@@ -24,7 +24,7 @@ class RecordSwaggerTest {
                 .andExpect(jsonPath(property + ".format").value("int32"))
                 .andExpect(jsonPath(property + ".minimum").value(0))
                 .andExpect(jsonPath(property + ".maximum").value(600000))
-                .andExpect(jsonPath(property + ".description").value(containsString("FE와 합의")))
+                .andExpect(jsonPath(property + ".description").value(containsString("값이 유효하지 않으면 저장만 진행")))
                 .andExpect(jsonPath("$.paths['/api/v1/records'].post.requestBody.content['application/json']"
                         + ".examples['직접 기록 추가'].value.uxDurationMs").value(3500));
     }

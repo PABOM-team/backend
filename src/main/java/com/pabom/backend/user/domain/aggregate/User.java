@@ -1,6 +1,7 @@
 package com.pabom.backend.user.domain.aggregate;
 
 import com.pabom.backend.auth.domain.model.OAuthProvider;
+import com.pabom.backend.user.domain.type.AccountType;
 import com.pabom.backend.user.domain.type.UserStatus;
 import com.pabom.backend.user.domain.type.UserRole;
 import jakarta.persistence.Column;
@@ -13,6 +14,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(
@@ -45,6 +48,11 @@ public class User {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private UserRole role;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "account_type", nullable = false, length = 20, updatable = false)
+    private AccountType accountType = AccountType.GENERAL;
 
     // 운영에서 별도로 관리하는 그룹 값을 일반 사용자 저장이 덮어쓰지 않게 한다.
     @Column(name = "test_cohort", length = 100, insertable = false, updatable = false)
@@ -135,6 +143,10 @@ public class User {
 
     public UserRole getRole() {
         return role;
+    }
+
+    public AccountType getAccountType() {
+        return accountType;
     }
 
     public Instant getLastLoginAt() {

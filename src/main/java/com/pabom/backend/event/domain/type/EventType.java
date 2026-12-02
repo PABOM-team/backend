@@ -15,7 +15,7 @@ public enum EventType {
     PET_REGISTERED("EV-05", Set.of("species_code", "stage_certainty", "acquisition_type", "has_photo")),
     ROUTINE_REVIEWED("EV-06", Map.of("changed_count", PropKind.NON_NEGATIVE)),
     ROUTINE_MODIFIED("EV-07", Set.of("item_code", "change_type", "reason_code")),
-    TODAY_VIEWED("EV-08", Map.of("due_count", PropKind.NON_NEGATIVE, "overdue_count", PropKind.NON_NEGATIVE, "done_count", PropKind.NON_NEGATIVE, "report_count", PropKind.NON_NEGATIVE)),
+    TODAY_VIEWED("EV-08", Map.of("due_count", PropKind.NON_NEGATIVE, "overdue_count", PropKind.NON_NEGATIVE, "done_count", PropKind.NON_NEGATIVE, "view_date", PropKind.VIEW_DATE)),
     TASK_CHECK_OPENED("EV-09", Map.of("routine_id", PropKind.IDENTIFIER, "item_code", PropKind.ITEM_CODE)),
     TASK_COMPLETED("EV-10", Set.of("item_code", "outcome", "has_value", "duration_ms")),
     TASK_DEFERRED("EV-11", Set.of("item_code", "type", "days")),
@@ -81,6 +81,6 @@ public enum EventType {
     }
 
     public enum PropKind {
-        SCREEN, BOOLEAN, PET_ENTRY, NON_NEGATIVE, IDENTIFIER, ITEM_CODE, SIGNED, DEFERRED
+        SCREEN, BOOLEAN, PET_ENTRY, NON_NEGATIVE, IDENTIFIER, ITEM_CODE, SIGNED, VIEW_DATE, DEFERRED
     }
 }

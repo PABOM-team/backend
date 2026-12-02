@@ -59,20 +59,36 @@ public interface RoutineControllerDocs {
     ResponseEntity<ApiResponseBody<RoutineMutationResult>> reset(Long routineId, AuthUser authUser,
             HttpServletRequest request);
 
-    @Operation(summary = "루틴 완료", description = "크레스티드 게코의 DIET 급여는 EATING_TRACE_FOUND, EATING_TRACE_NOT_FOUND, NOT_OBSERVED만 허용합니다. 레오파드 게코, 볼파이톤 및 크레스티드 게코의 INSECT 급여는 기존 결과값을 사용합니다. 저장 성공 시 서버가 EV-10을 기록합니다. 선택 durationMs는 0 이상이며 생략하면 이벤트의 duration_ms를 비웁니다. 멱등 재시도에는 이벤트를 추가하지 않습니다.", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION), requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(schema = @Schema(implementation = CompleteRoutineRequest.class), examples = {
+    @Operation(summary = "루틴 완료", description = "크레스티드 게코의 DIET 급여는 EATING_TRACE_FOUND, EATING_TRACE_NOT_FOUND, NOT_OBSERVED만 허용합니다. 레오파드 게코, 볼파이톤 및 크레스티드 게코의 INSECT 급여는 기존 결과값을 사용합니다. 저장 성공 시 서버가 EV-10을 기록합니다. 선택 uxDurationMs는 0~600000ms의 정수입니다. 기존 durationMs도 허용하며 둘 다 보내면 uxDurationMs를 사용합니다. 생략하거나 유효하지 않으면 duration_ms는 null이며 업무 저장은 진행됩니다. 멱등 재시도에는 이벤트를 추가하지 않습니다.", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION), requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(schema = @Schema(implementation = CompleteRoutineRequest.class), examples = {
                     @ExampleObject(name = "크레스티드 게코 DIET 급여 완료", value = COMPLETE_REQUEST),
                     @ExampleObject(name = "수행 시간 포함", value = COMPLETE_REQUEST_WITH_DURATION)
             })))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "완료 성공", content = @Content(schema = @Schema(implementation = OpenApiSchemas.RoutineActionEnvelope.class), examples = @ExampleObject(name = "크레스티드 게코 DIET 급여 완료", value = COMPLETE_SUCCESS))),
-            @ApiResponse(responseCode = "400", description = "요청 검증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = {
-                    @ExampleObject(name = "VALIDATION_FAILED", value = VALIDATION_FAILED),
-                    @ExampleObject(name = "INVALID_DURATION", value = INVALID_DURATION)
+            @ApiResponse(responseCode = "400", description = "요청 검증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = @ExampleObject(name = "VALIDATION_FAILED", value = COMPLETE_VALIDATION_FAILED))),
+            @ApiResponse(responseCode = "401", description = "인증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = {
+                    @ExampleObject(name = "AUTH_REQUIRED", value = COMPLETE_AUTH_REQUIRED),
+                    @ExampleObject(name = "TOKEN_INVALID", value = COMPLETE_TOKEN_INVALID),
+                    @ExampleObject(name = "TOKEN_EXPIRED", value = COMPLETE_TOKEN_EXPIRED),
+                    @ExampleObject(name = "USER_WITHDRAWN", value = COMPLETE_USER_WITHDRAWN)
             })),
-            @ApiResponse(responseCode = "401", description = "인증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = @ExampleObject(value = AUTH_REQUIRED))),
-            @ApiResponse(responseCode = "404", description = "루틴 없음", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = @ExampleObject(value = ROUTINE_NOT_FOUND))),
-            @ApiResponse(responseCode = "409", description = "중복 또는 상태 충돌", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = {@ExampleObject(name = "CLIENT_REQUEST_ID_REUSED", value = CLIENT_REQUEST_ID_REUSED), @ExampleObject(name = "ROUTINE_NOT_ACTIVE", value = ROUTINE_NOT_ACTIVE), @ExampleObject(name = "ROUTINE_ACTION_DUPLICATE", value = ROUTINE_ACTION_DUPLICATE)})),
-            @ApiResponse(responseCode = "422", description = "결과 또는 날짜 검증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = @ExampleObject(name = "OUTCOME_NOT_ALLOWED", value = COMPLETE_OUTCOME_NOT_ALLOWED)))
+            @ApiResponse(responseCode = "404", description = "루틴 없음", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = @ExampleObject(name = "ROUTINE_NOT_FOUND", value = COMPLETE_ROUTINE_NOT_FOUND))),
+            @ApiResponse(responseCode = "409", description = "중복 또는 상태 충돌", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = {
+                    @ExampleObject(name = "CLIENT_REQUEST_ID_REUSED", value = CLIENT_REQUEST_ID_REUSED),
+                    @ExampleObject(name = "ROUTINE_NOT_ACTIVE", value = ROUTINE_NOT_ACTIVE),
+                    @ExampleObject(name = "ROUTINE_ACTION_DUPLICATE", value = ROUTINE_ACTION_DUPLICATE),
+                    @ExampleObject(name = "PET_NOT_ACTIVE", value = COMPLETE_PET_NOT_ACTIVE)
+            })),
+            @ApiResponse(responseCode = "422", description = "기록 규칙 검증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = {
+                    @ExampleObject(name = "OUTCOME_NOT_ALLOWED", value = COMPLETE_OUTCOME_NOT_ALLOWED),
+                    @ExampleObject(name = "CARE_ITEM_INVALID", value = COMPLETE_CARE_ITEM_INVALID),
+                    @ExampleObject(name = "VALUE_REQUIRED", value = COMPLETE_VALUE_REQUIRED),
+                    @ExampleObject(name = "VALUE_OUT_OF_RANGE", value = COMPLETE_VALUE_OUT_OF_RANGE),
+                    @ExampleObject(name = "MEMO_REQUIRED", value = COMPLETE_MEMO_REQUIRED),
+                    @ExampleObject(name = "OCCURRED_AT_IN_FUTURE", value = COMPLETE_OCCURRED_AT_IN_FUTURE),
+                    @ExampleObject(name = "OCCURRED_AT_TOO_OLD", value = COMPLETE_OCCURRED_AT_TOO_OLD),
+                    @ExampleObject(name = "MEMO_CONTACT_NOT_ALLOWED", value = COMPLETE_MEMO_CONTACT_NOT_ALLOWED)
+            }))
     })
     ResponseEntity<ApiResponseBody<RoutineActionResult>> complete(Long routineId, AuthUser authUser,
             CompleteRoutineRequest body, HttpServletRequest request);

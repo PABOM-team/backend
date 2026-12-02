@@ -1,6 +1,9 @@
 package com.pabom.backend.event.application.service;
 
+import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.event.application.dto.EventBatch;
+import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.user.domain.repository.UserRepository;
 import com.pabom.backend.event.application.dto.EventBatchResult;
 import com.pabom.backend.event.application.dto.EventBatchResult.Reason;
 import com.pabom.backend.event.application.dto.EventBatchResult.Rejected;
@@ -25,10 +28,18 @@ import org.springframework.stereotype.Service;
 public class EventCollectionService {
 
     private final EventRateLimiter rateLimiter;
-    private final EventValidationPolicy validation;
     private final ClientEventWriter writer;
+    private final UserRepository users;
 
     public EventBatchResult collect(EventBatch batch, Long userId, Instant receivedAt) {
+        if (userId == null) {
+            throw new BusinessException(AuthErrorCode.AUTH_REQUIRED);
+        }
+        var user = users.findById(userId)
+                .orElseThrow(() -> new BusinessException(AuthErrorCode.TOKEN_INVALID));
+        if (user.isWithdrawn()) {
+            throw new BusinessException(AuthErrorCode.USER_WITHDRAWN);
+        }
         rateLimiter.acquire(batch.deviceId(), batch.sessionId(), receivedAt);
         int accepted = 0;
         int duplicated = 0;
@@ -38,7 +49,7 @@ public class EventCollectionService {
         // 개별 검증 실패는 해당 항목만 집계하고 다른 항목의 처리를 계속한다.
         for (var item : batch.events()) {
             EventType type = EventType.fromName(item.name());
-            Reason reason = rejection(type, item, receivedAt);
+            Reason reason = rejection(type, item);
             if (reason != null) {
                 rejected.add(new Rejected(item.eventId(), reason));
                 continue;
@@ -48,10 +59,12 @@ public class EventCollectionService {
                 continue;
             }
             try {
-                // 단말 발생 시각과 서버가 배치를 받은 시각을 별도로 보존한다.
-                writer.insert(LoginEvent.client(type, item.eventId(), userId, item.occurredAt().toInstant(),
+                Instant occurredAt = item.occurredAt().toInstant();
+                boolean clockSkew = EventValidationPolicy.hasClockSkew(occurredAt, receivedAt);
+                // 오차가 큰 단말 시각으로 사용일이나 이벤트 순서가 왜곡되지 않게 서버 시각으로 집계한다.
+                writer.insert(LoginEvent.client(type, item.eventId(), userId, clockSkew ? receivedAt : occurredAt,
                         receivedAt, batch.deviceId(), batch.sessionId(), item.screenId(), batch.appVersion(),
-                        item.props() == null || item.props().isNull() ? null : item.props()));
+                        batch.platform(), clockSkew, EventValidationPolicy.sanitize(type, item.props())));
                 accepted++;
             } catch (DataIntegrityViolationException exception) {
                 if (!isDuplicateUid(exception)) {
@@ -63,15 +76,13 @@ public class EventCollectionService {
         return new EventBatchResult(accepted, duplicated, rejected);
     }
 
-    private Reason rejection(EventType type, EventBatch.Item item, Instant receivedAt) {
+    private Reason rejection(EventType type, EventBatch.Item item) {
         // 서버에서 확정된 성공 이벤트는 클라이언트가 대신 기록할 수 없다.
         if (type == null || type.source() != EventSource.CLIENT || !EventCollectionPolicy.isEnabled(type)) {
             return Reason.UNKNOWN_EVENT;
         }
-        if (!validation.acceptsProps(type, item.props())) {
-            return Reason.INVALID_PROPS;
-        }
-        return validation.acceptsTime(item.occurredAt().toInstant(), receivedAt) ? null : Reason.OUT_OF_RANGE;
+        return item.props() == null || item.props().isNull() || item.props().isObject()
+                ? null : Reason.INVALID_PROPS;
     }
 
     private boolean isDuplicateUid(DataIntegrityViolationException exception) {

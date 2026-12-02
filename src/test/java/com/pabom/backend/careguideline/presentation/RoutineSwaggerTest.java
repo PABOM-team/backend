@@ -19,18 +19,19 @@ class RoutineSwaggerTest {
     @Autowired MockMvc mvc;
 
     @Test
-    void documentsOptionalDurationAndValidationFailure() throws Exception {
+    void documentsStandardAndLegacyDurationFields() throws Exception {
         String operation = "$.paths['/api/v1/routines/{routineId}/complete'].post";
-        String property = "$.components.schemas.CompleteRoutineRequest.properties.durationMs";
+        String property = "$.components.schemas.CompleteRoutineRequest.properties.uxDurationMs";
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath(property + ".type").value(hasItems("integer", "null")))
-                .andExpect(jsonPath(property + ".format").value("int64"))
                 .andExpect(jsonPath(property + ".minimum").value(0))
+                .andExpect(jsonPath(property + ".maximum").value(600000))
+                .andExpect(jsonPath("$.components.schemas.CompleteRoutineRequest.properties.durationMs.deprecated").value(true))
                 .andExpect(jsonPath(property + ".example").value(7000))
                 .andExpect(jsonPath(operation + ".requestBody.content['application/json']"
-                        + ".examples['수행 시간 포함'].value.durationMs").value(7000))
+                        + ".examples['수행 시간 포함'].value.uxDurationMs").value(7000))
                 .andExpect(jsonPath(operation + ".responses['400'].content['application/json']"
-                        + ".examples.INVALID_DURATION.value.error.code").value("VALIDATION_FAILED"));
+                        + ".examples.VALIDATION_FAILED.value.error.code").value("VALIDATION_FAILED"));
     }
 
     @Test

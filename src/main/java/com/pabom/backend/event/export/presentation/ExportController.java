@@ -48,11 +48,15 @@ public class ExportController {
                     ADMIN 전용입니다. KST 기준 조회일을 양 끝 포함 최대 62일까지 지정합니다.
                     결과가 없으면 UTF-8 BOM과 CSV 헤더를 반환합니다.
                     events는 기간 내 과거 이벤트도 내보냅니다. 신규 수집 대상은 EV-04, EV-08, EV-10, EV-12입니다.
-                    metrics는 조회 기간에 연결된 이벤트가 있는 사용자를 임시 대상으로 사용합니다.
-                    M-01은 가입 여부와 무관하게 이미 동일 사용자에 연결된 단일 등록 시작만 계산합니다.
-                    M-01은 CLIENT EV-04·EV-08을 사용합니다. M-02는 SERVER EV-10·EV-12의 유효한 duration_ms를 사용합니다.
-                    M-03은 SERVER EV-10·EV-12의 활동일을 조회 시작일 기준 주차별로 임시 집계합니다.
-                    주차가 기간에 완전히 포함되지 않거나 지표를 판단할 근거가 부족하면 해당 값은 비워 둡니다.
+                    기본 계정 유형은 GENERAL·EVAL입니다. TEAM·DEMO·TESTER_NONKEEPER는 includeExcluded=true가 필요합니다.
+                    cohort와 accountType은 AND 조건입니다. 분류할 수 없는 과거 익명 이벤트는 필터 없는 events에만 포함합니다.
+                    metrics는 기간 내 연결된 이벤트가 있는 사용자 및 활동이 없는 EVAL의 행도 반환합니다.
+                    M-01은 조회 기간 내 사용자 최초 CLIENT EV-04부터 유효한 due_count > 0의 첫 CLIENT EV-08까지를 계산합니다.
+                    기간 시작 전 EV-04가 있거나 측정 완료 전 EV-04가 반복되면 M-01은 빈 값입니다.
+                    최초 측정 완료 이후의 이벤트는 M-01에 영향을 주지 않습니다.
+                    M-02는 SERVER EV-10·EV-12의 유효한 duration_ms를 사용합니다.
+                    M-03은 EVAL의 SERVER EV-10·EV-12 발생일을 from부터 7일 단위로 처음 두 주에서 집계합니다.
+                    조회 범위에 포함되고 KST 기준 종료된 주차만 표시합니다. 두 주 모두 각 3일 이상이면 달성입니다.
                     """)
     @ApiResponse(responseCode = "200", description = "CSV 다운로드",
             headers = {
@@ -90,8 +94,11 @@ public class ExportController {
             @RequestParam(required = false) String to,
             @Parameter(description = "현재 users.test_cohort 값", example = "UT1")
             @RequestParam(required = false) String cohort,
-            @Parameter(description = "TEAM·DEMO 포함 여부", schema = @Schema(type = "boolean", defaultValue = "false"))
+            @Parameter(description = "제외 계정(TEAM·DEMO·TESTER_NONKEEPER) 포함 여부", schema = @Schema(type = "boolean", defaultValue = "false"))
             @RequestParam(required = false) String includeExcluded,
+            @Parameter(description = "현재 계정 유형. 기본 제외 유형은 includeExcluded=true 필요",
+                    schema = @Schema(implementation = com.pabom.backend.user.domain.type.AccountType.class), example = "EVAL")
+            @RequestParam(required = false) String accountType,
             HttpServletResponse response) throws IOException {
         // CSV를 요청한 클라이언트에도 검증 실패는 공통 JSON 응답으로 보낸다.
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
@@ -99,7 +106,7 @@ public class ExportController {
             throw new BusinessException(AuthErrorCode.AUTH_REQUIRED);
         }
         service.requireAdmin(user.userId());
-        ExportQuery query = ExportQuery.parse(type, from, to, cohort, includeExcluded);
+        ExportQuery query = ExportQuery.parse(type, from, to, cohort, includeExcluded, accountType);
         var userKey = keys.forDownload();
         // DB 조회가 중간에 실패하면 부분 CSV가 200으로 확정되므로, 완료된 파일만 응답에 쓴다.
         var file = Files.createTempFile("pabom-export-", ".csv");
