@@ -24,7 +24,7 @@ import org.springframework.http.ResponseEntity;
 @Tag(name = "User", description = "현재 사용자 정보 조회 및 회원 탈퇴 API")
 public interface UserControllerDocs {
 
-    @Operation(summary = "API-64 사진 사용량", description = "유효한 기록 사진과 개체 대표 사진을 합산합니다.",
+    @Operation(summary = "사용자별 사진 사용량 조회", description = "유효한 기록 사진과 개체 대표 사진을 합산합니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponse(responseCode = "200", description = "조회 성공",
             content = @Content(mediaType = "application/json",

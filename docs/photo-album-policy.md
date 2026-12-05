@@ -8,7 +8,7 @@
 
 ## API 계약
 
-모든 경로는 기존 Bearer 인증과 공통 응답 구조를 사용한다. 표의 정상 필드는 `success.data` 기준이다.
+모든 경로는 기존 Bearer 인증과 공통 응답 구조를 사용한다. Swagger에서 개체별 사진첩은 Pet, 사용자별 사진 사용량은 User에 표시한다. 표의 정상 필드는 `success.data` 기준이다.
 
 | API | 메서드 및 경로 | 계약과 오류 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@
 | 54, 55 | `DELETE /api/v1/records/{recordId}`, `POST /api/v1/records/{recordId}/restore` | 삭제 즉시 집계와 조회에서 제외. `restorableUntil = deletedAt + 5초`. 재삭제는 원래 기한 반환. 서버 시각이 기한 이상이면 410 `RESTORE_WINDOW_EXPIRED`, 복구 시 사진 한도 초과는 409 `PHOTO_LIMIT_EXCEEDED`. 성공 시 기록과 사진을 함께 복원하고 기존 루틴 재계산·이벤트 수집을 수행한다. |
 | 개체 | `POST /api/v1/pets`, `PATCH /api/v1/pets/{petId}`, `DELETE /api/v1/pets/{petId}` | 대표 사진에 동일한 한도와 교체 정책 적용. 연결 불가 파일은 기존 400 `PET_PHOTO_INVALID`. 개체 삭제 시 연결된 기록 사진과 대표 사진 모두 즉시 사용량에서 제외한다. |
 
-사진첩의 항목은 사진이 연결된 기록이며 개체 대표 사진은 사용자 사용량에 포함한다. API-63의 `items[]`는 `itemType: RECORD`, `recordId`, KST ISO-8601 `date`, `kind`, `kindLabel`, `memo`, `photos[]`를 반환한다. 사진은 `photoId`, `url`, `width`, `height`, 0부터 시작하는 `order`를 포함한다. 현재 한 장만 반환하며 알 수 없는 이미지 크기는 null이다. `/api/v1/pets/{petId}/album` 및 `/album/summary`의 기존 응답, 필터, 커서와 기본 페이지 크기는 유지한다.
+사진첩의 항목은 사진이 연결된 기록이며 개체 대표 사진은 사용자 사용량에 포함한다. API-63의 `items[]`는 `itemType: RECORD`, `recordId`, KST ISO-8601 `date`, `kind`, `kindLabel`, `memo`, `photos[]`를 반환한다. 사진은 `photoId`, `url`, `width`, `height`, 0부터 시작하는 `order`를 포함한다. 현재 한 장만 반환하며 알 수 없는 이미지 크기는 null이다.
 
 ## 와이어프레임 및 FE 연동
 
@@ -53,4 +53,4 @@
 
 `itemType`, `photos[]`, 항목 수와 사진 수 분리, 공통 사용량 서비스를 유지해 향후 인계 카드에서 확장할 수 있다. 인계 카드가 파일을 참조하도록 확장할 때 해당 참조를 사용량·URL 접근·정리 쿼리 및 잠금 범위에 포함해야 한다.
 
-이 저장소에는 FE 코드가 없어 실제 화면 전환과 카운트 표시를 직접 확인하지 못했다. 기존 경로의 호환성은 서버 테스트로 확인한다. 발급된 Presigned URL은 S3 객체가 정리되거나 최대 10분의 만료 시각이 도래할 때까지 사용 가능할 수 있다. 형식이 불명확한 기존 정정 스냅샷에서는 사진 연결 이력을 복원할 수 없다. 이 백엔드의 사용자 모델에는 프로필 사진 연결 필드가 없다.
+이 저장소에는 FE 코드가 없어 실제 화면 전환과 카운트 표시를 직접 확인하지 못했다. 발급된 Presigned URL은 S3 객체가 정리되거나 최대 10분의 만료 시각이 도래할 때까지 사용 가능할 수 있다. 형식이 불명확한 기존 정정 스냅샷에서는 사진 연결 이력을 복원할 수 없다. 이 백엔드의 사용자 모델에는 프로필 사진 연결 필드가 없다.
