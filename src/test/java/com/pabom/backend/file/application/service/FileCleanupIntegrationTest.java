@@ -13,6 +13,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.pabom.backend.auth.domain.model.OAuthProvider;
+import com.pabom.backend.file.application.command.UploadFileCommand;
+import com.pabom.backend.file.domain.error.FileErrorCode;
+import com.pabom.backend.global.error.BaseErrorCode;
 import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.type.FilePurpose;
@@ -34,7 +37,9 @@ import com.pabom.backend.record.domain.type.TimePrecision;
 import com.pabom.backend.record.infrastructure.persistence.CareItemJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordRevisionJpaRepository;
+import com.pabom.backend.record.presentation.request.CreateRecordRequest;
 import com.pabom.backend.record.presentation.request.UpdateRecordRequest;
+import com.pabom.backend.record.domain.error.RecordErrorCode;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
 import java.sql.Timestamp;
@@ -50,6 +55,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -74,6 +81,10 @@ class FileCleanupIntegrationTest {
     @Autowired FileCleanupService cleanup;
     @Autowired FileJpaRepository files;
     @Autowired UserJpaRepository users;
+    @Autowired com.pabom.backend.user.domain.repository.UserRepository userRepository;
+    @Autowired PhotoUsageService usage;
+    @Autowired FileUploadService uploadService;
+    @Autowired FileQueryService downloads;
     @Autowired PetJpaRepository pets;
     @Autowired PetCommandService petCommands;
     @Autowired CareItemJpaRepository items;
@@ -153,7 +164,7 @@ class FileCleanupIntegrationTest {
     @Test
     void recordPhotoChangeAndRemovalPreserveBothRevisionSnapshots() {
         File old = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(2)));
-        File replacement = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(2)));
+        File replacement = upload(FilePurpose.RECORD_PHOTO, NOW);
         CareRecord record = record(pet(null), old.getId());
 
         changeRecordPhoto(record.getId(), 1, replacement.getId());
@@ -165,12 +176,13 @@ class FileCleanupIntegrationTest {
                 .containsExactly(old.getId(), replacement.getId());
         assertThat(jdbc.queryForList("select after_photo_file_id from care_record_revisions order by id", Long.class))
                 .containsExactly(replacement.getId(), null);
-        assertThat(files.count()).isEqualTo(2L);
-        verify(storage, never()).delete(anyString());
+        assertThat(files.count()).isZero();
+        verify(storage).delete(old.getStorageKey());
+        verify(storage).delete(replacement.getStorageKey());
     }
 
     @Test
-    void preservesAfterOnlySnapshotAndAnotherRecordsCurrentPhoto() {
+    void deletesHistoryOnlyPhotoAndPreservesAnotherRecordsCurrentPhoto() {
         File historical = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(2)));
         File shared = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(2)));
         Pet pet = pet(null);
@@ -183,12 +195,13 @@ class FileCleanupIntegrationTest {
 
         cleanup.processDueFiles();
 
-        assertThat(files.count()).isEqualTo(2);
-        verifyNoInteractions(storage);
+        assertThat(files.findById(shared.getId())).isPresent();
+        assertThat(files.findById(historical.getId())).isEmpty();
+        verify(storage).delete(historical.getStorageKey());
     }
 
     @Test
-    void preservesRecoverableRecordsAndExpiredHistoryButReclaimsExpiredUnreferencedPhoto() {
+    void preservesRecoverableRecordsAndReclaimsExpiredPhotosEvenWithHistory() {
         File recoverable = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(40)));
         File expired = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(40)));
         File historical = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(40)));
@@ -196,7 +209,7 @@ class FileCleanupIntegrationTest {
         CareRecord current = record(pet, recoverable.getId());
         CareRecord elapsed = record(pet, expired.getId());
         CareRecord withHistory = record(pet, historical.getId());
-        setRecordDeletedAt(current, NOW.minus(Duration.ofDays(30)));
+        setRecordDeletedAt(current, NOW.minusSeconds(4));
         setRecordDeletedAt(elapsed, NOW.minus(Duration.ofDays(31)));
         recordService.delete(ownerId, withHistory.getId());
         setRecordDeletedAt(withHistory, NOW.minus(Duration.ofDays(31)));
@@ -204,7 +217,7 @@ class FileCleanupIntegrationTest {
         cleanup.processDueFiles();
 
         assertThat(files.findById(recoverable.getId())).isPresent();
-        assertThat(files.findById(historical.getId())).isPresent();
+        assertThat(files.findById(historical.getId())).isEmpty();
         assertThat(files.findById(expired.getId())).isEmpty();
         assertThat(records.findById(elapsed.getId()).orElseThrow().getPhotoFileId()).isNull();
         recordService.restore(ownerId, current.getId());
@@ -213,7 +226,7 @@ class FileCleanupIntegrationTest {
     }
 
     @Test
-    void preservesSoftDeletedPetPhotoAndUnrecognizedSnapshotOwnersFiles() {
+    void preservesSoftDeletedPetPhotosAndReclaimsFilesWithUnknownHistory() {
         File petPhoto = upload(FilePurpose.PET_PHOTO, NOW.minus(Duration.ofDays(2)));
         File unknown = upload(FilePurpose.RECORD_PHOTO, NOW.minus(Duration.ofDays(2)));
         Pet deletedPet = pet(petPhoto.getId());
@@ -232,7 +245,7 @@ class FileCleanupIntegrationTest {
         cleanup.processDueFiles();
 
         assertThat(files.findById(unknown.getId())).isEmpty();
-        assertThat(files.findById(protectedPhoto.getId())).isPresent();
+        assertThat(files.findById(protectedPhoto.getId())).isEmpty();
     }
 
     @Test
@@ -245,7 +258,7 @@ class FileCleanupIntegrationTest {
         assertThat(files.findById(photo.getId()).orElseThrow().getStatus()).isEqualTo(FileStatus.DELETED);
         assertThatThrownBy(() -> changePetPhoto(pet, photo.getId())).isInstanceOf(BusinessException.class);
 
-        FileCleanupService restarted = new FileCleanupService(files, records, storage, clock, transactionManager, 50, 300000);
+        FileCleanupService restarted = new FileCleanupService(files, records, storage, clock, userRepository, transactionManager, 50, 300000);
         restarted.processDueFiles();
         verify(storage).delete(photo.getStorageKey());
         when(clock.instant()).thenReturn(NOW.plusSeconds(300));
@@ -309,7 +322,7 @@ class FileCleanupIntegrationTest {
 
     @Test
     void rechecksReferencesAfterWaitingForConcurrentAttachmentCommit() throws Exception {
-        File photo = upload(FilePurpose.PET_PHOTO, NOW.minus(Duration.ofDays(2)));
+        File photo = upload(FilePurpose.PET_PHOTO, NOW.minus(Duration.ofHours(23)));
         Pet pet = pet(null);
         CountDownLatch pendingCommit = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
@@ -327,6 +340,7 @@ class FileCleanupIntegrationTest {
             }));
             try {
                 assertThat(pendingCommit.await(10, TimeUnit.SECONDS)).isTrue();
+                when(clock.instant()).thenReturn(NOW.plus(Duration.ofHours(1)));
                 var worker = executor.submit(() -> {
                     cleanupStarted.countDown();
                     cleanup.processDueFiles();
@@ -342,6 +356,175 @@ class FileCleanupIntegrationTest {
         }
         assertThat(pets.findById(pet.getId()).orElseThrow().getPhotoFileId()).isEqualTo(photo.getId());
         verifyNoInteractions(storage);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 159, 160, 199, 200})
+    void countsOnlyCurrentPhotosAndChecksUploadBoundary(int used) throws Exception {
+        Pet pet = fillPhotoSlots(used);
+        upload(FilePurpose.RECORD_PHOTO, NOW);
+        upload(FilePurpose.DEATH_EVIDENCE, NOW);
+        assertThat(usage.usage(ownerId)).isEqualTo(new PhotoUsageService.Usage(used, 200, 160));
+        if (used == 200) {
+            byte[] image = png();
+            assertBusinessError(() -> uploadService.upload(uploadCommand(image, null)),
+                    FileErrorCode.PHOTO_LIMIT_EXCEEDED);
+        } else {
+            assertThat(uploadService.upload(uploadCommand(png(), null)).id()).isNotNull();
+            assertThat(usage.usage(ownerId).used()).isEqualTo(used);
+        }
+        assertThat(recordService.create(ownerId, createRequest(pet, null)).record().photo()).isNull();
+    }
+
+    @Test
+    void replacementAtLimitRequiresTheCurrentOwnedPhotoAndCannotIncreaseUsage() throws Exception {
+        Pet pet = fillPhotoSlots(199);
+        File original = upload(FilePurpose.RECORD_PHOTO, NOW);
+        CareRecord record = record(pet, original.getId());
+        byte[] image = png();
+        File free = upload(FilePurpose.RECORD_PHOTO, NOW);
+        assertBusinessError(() -> uploadService.upload(uploadCommand(image, free.getId())), FileErrorCode.FILE_NOT_FOUND);
+        assertBusinessError(() -> recordService.create(ownerId, createRequest(pet, free.getId())),
+                FileErrorCode.PHOTO_LIMIT_EXCEEDED);
+        var replacement = uploadService.upload(uploadCommand(image, original.getId()));
+        assertBusinessError(() -> recordService.create(ownerId, createRequest(pet, replacement.id())),
+                FileErrorCode.FILE_NOT_FOUND);
+
+        transactions.executeWithoutResult(status -> {
+            changeRecordPhoto(record.getId(), 1, replacement.id());
+            status.setRollbackOnly();
+        });
+        assertThat(records.findById(record.getId()).orElseThrow().getPhotoFileId()).isEqualTo(original.getId());
+        assertThat(files.findById(original.getId()).orElseThrow().getCleanupRetryAt()).isNull();
+
+        changeRecordPhoto(record.getId(), 1, replacement.id());
+        assertThat(usage.usage(ownerId).used()).isEqualTo(200);
+        assertBusinessError(() -> changeRecordPhoto(record.getId(), 2, original.getId()), FileErrorCode.FILE_NOT_FOUND);
+        assertBusinessError(() -> downloads.get(original.getId(), ownerId), FileErrorCode.FILE_NOT_FOUND);
+        Long otherId = users.saveAndFlush(User.pending(OAuthProvider.GOOGLE, UUID.randomUUID().toString(),
+                "other", NOW)).getId();
+        assertBusinessError(() -> downloads.get(replacement.id(), otherId), FileErrorCode.FILE_NOT_FOUND);
+
+        changeRecordPhoto(record.getId(), 2, null);
+        assertBusinessError(() -> changeRecordPhoto(record.getId(), 3, replacement.id()), FileErrorCode.FILE_NOT_FOUND);
+        assertThat(usage.usage(ownerId).used()).isEqualTo(199);
+    }
+
+    @Test
+    void replacesRepresentativePhotoAtLimitAndExcludesDeletedPetPhotos() throws Exception {
+        Pet pet = fillPhotoSlots(200);
+        Long previousPhoto = pet.getPhotoFileId();
+        var replacement = uploadService.upload(new UploadFileCommand(ownerId, FilePurpose.PET_PHOTO,
+                "image/png", png(), previousPhoto));
+
+        changePetPhoto(pet, replacement.id());
+        assertThat(usage.usage(ownerId).used()).isEqualTo(200);
+        assertBusinessError(() -> downloads.get(previousPhoto, ownerId), FileErrorCode.FILE_NOT_FOUND);
+        assertThat(downloads.get(replacement.id(), ownerId).contentType()).isEqualTo("image/png");
+
+        petCommands.delete(ownerId, pet.getId());
+        assertThat(usage.usage(ownerId).used()).isZero();
+        assertBusinessError(() -> downloads.get(replacement.id(), ownerId), FileErrorCode.FILE_NOT_FOUND);
+    }
+
+    @Test
+    void acceptsOnlyOneConcurrentAttachmentAt199AcrossRecordAndPet() throws Exception {
+        Pet pet = fillPhotoSlots(199);
+        Pet target = pet(null);
+        File recordPhoto = upload(FilePurpose.RECORD_PHOTO, NOW);
+        File petPhoto = upload(FilePurpose.PET_PHOTO, NOW);
+        CountDownLatch start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> attachAtCapacity(start,
+                    () -> recordService.create(ownerId, createRequest(pet, recordPhoto.getId()))));
+            var second = executor.submit(() -> attachAtCapacity(start, () -> changePetPhoto(target, petPhoto.getId())));
+            start.countDown();
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(usage.usage(ownerId).used()).isEqualTo(200);
+    }
+
+    @Test
+    void restoresBeforeFiveSecondsAndCleansOnlyAfterTheWindow() {
+        Pet pet = pet(null);
+        File photo = upload(FilePurpose.RECORD_PHOTO, NOW);
+        CareRecord record = record(pet, photo.getId());
+
+        var deleted = recordService.delete(ownerId, record.getId());
+        assertThat(deleted.restorableUntil().toInstant()).isEqualTo(NOW.plusSeconds(5));
+        assertThat(usage.usage(ownerId).used()).isZero();
+        assertThat(recordService.photosSummary(ownerId, pet.getId()).totalPhotoCount()).isZero();
+        assertBusinessError(() -> recordService.get(ownerId, record.getId()), RecordErrorCode.RECORD_NOT_FOUND);
+        assertBusinessError(() -> downloads.get(photo.getId(), ownerId), FileErrorCode.FILE_NOT_FOUND);
+
+        when(clock.instant()).thenReturn(NOW.plusMillis(4_999));
+        assertThat(recordService.delete(ownerId, record.getId()).restorableUntil()).isEqualTo(deleted.restorableUntil());
+        cleanup.processDueFiles();
+        assertThat(files.findById(photo.getId())).isPresent();
+        assertThat(recordService.restore(ownerId, record.getId()).record().photo().fileId()).isEqualTo(photo.getId());
+        assertThat(usage.usage(ownerId).used()).isOne();
+
+        recordService.delete(ownerId, record.getId());
+        when(clock.instant()).thenReturn(NOW.plusMillis(9_999));
+        assertBusinessError(() -> recordService.restore(ownerId, record.getId()), RecordErrorCode.RESTORE_WINDOW_EXPIRED);
+        cleanup.processDueFiles();
+        assertThat(files.findById(photo.getId())).isEmpty();
+        verify(storage).delete(photo.getStorageKey());
+    }
+
+    @Test
+    void refusesRestoreWhenAnotherAttachmentConsumedTheSlot() {
+        Pet pet = fillPhotoSlots(199);
+        File photo = upload(FilePurpose.RECORD_PHOTO, NOW);
+        CareRecord record = record(pet, photo.getId());
+        recordService.delete(ownerId, record.getId());
+        recordService.create(ownerId, createRequest(pet, upload(FilePurpose.RECORD_PHOTO, NOW).getId()));
+        assertBusinessError(() -> recordService.restore(ownerId, record.getId()), FileErrorCode.PHOTO_LIMIT_EXCEEDED);
+        assertThat(usage.usage(ownerId).used()).isEqualTo(200);
+        assertThat(records.findById(record.getId()).orElseThrow().getDeletedAt()).isEqualTo(NOW);
+    }
+
+    private Pet fillPhotoSlots(int count) {
+        return transactions.execute(status -> {
+            Pet pet = pet(count == 0 ? null : upload(FilePurpose.PET_PHOTO, NOW).getId());
+            for (int index = 1; index < count; index++) {
+                record(pet, upload(FilePurpose.RECORD_PHOTO, NOW).getId());
+            }
+            return pet;
+        });
+    }
+
+    private boolean attachAtCapacity(CountDownLatch start, Runnable attachment) throws InterruptedException {
+        assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+        try {
+            attachment.run();
+            return true;
+        } catch (BusinessException exception) {
+            assertThat(exception.errorCode()).isEqualTo(FileErrorCode.PHOTO_LIMIT_EXCEEDED);
+            return false;
+        }
+    }
+
+    private void assertBusinessError(Runnable action, BaseErrorCode errorCode) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.errorCode()).isEqualTo(errorCode));
+    }
+
+    private CreateRecordRequest createRequest(Pet pet, Long photoId) {
+        return new CreateRecordRequest(UUID.randomUUID(), pet.getId(), "MEMO",
+                NOW.atOffset(ZoneOffset.UTC), TimePrecision.EXACT, null, null, null, "메모", photoId, null);
+    }
+
+    private UploadFileCommand uploadCommand(byte[] image, Long replacesPhotoId) {
+        return new UploadFileCommand(ownerId, FilePurpose.RECORD_PHOTO, "image/png", image, replacesPhotoId);
+    }
+
+    private byte[] png() throws java.io.IOException {
+        var output = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB),
+                "png", output);
+        return output.toByteArray();
     }
 
     private File upload(FilePurpose purpose, Instant at) {

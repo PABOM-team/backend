@@ -7,7 +7,6 @@ import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.error.FileErrorCode;
 import com.pabom.backend.file.domain.repository.FileRepository;
 import com.pabom.backend.global.error.BusinessException;
-import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Clock;
@@ -27,7 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @RequiredArgsConstructor
 public class FileUploadService {
 
-    static final long MAX_IMAGE_SIZE_BYTES = 10L * 1024 * 1024;
+    static final long MAX_IMAGE_SIZE_BYTES = 50L * 1024 * 1024;
     static final Duration DOWNLOAD_URL_VALIDITY = Duration.ofMinutes(10);
     private static final Map<String, String> CONTENT_TYPE_EXTENSIONS = Map.of(
             "image/jpeg", "jpg",
@@ -38,9 +37,13 @@ public class FileUploadService {
     private final FileStoragePort fileStoragePort;
     private final Clock clock;
 
+    private final PhotoUsageService photoUsage;
+
     @Transactional
     public FileUploadResult upload(UploadFileCommand command) {
         validateCommand(command);
+        photoUsage.lockOwner(command.ownerId());
+        photoUsage.validateUpload(command.ownerId(), command.purpose(), command.replacesPhotoId());
         ImageMetadata metadata = inspectImage(command.content(), command.declaredContentType());
         Instant uploadedAt = clock.instant();
         String storageKey = createStorageKey(command, metadata.contentType());
@@ -48,7 +51,7 @@ public class FileUploadService {
         uploadToStorage(storageKey, metadata.contentType(), command.content());
         boolean rollbackCleanupRegistered = registerRollbackCleanup(storageKey);
         try {
-            File file = fileRepository.save(File.temporary(
+            File file = File.temporary(
                     command.ownerId(),
                     command.purpose(),
                     metadata.contentType(),
@@ -57,7 +60,9 @@ public class FileUploadService {
                     metadata.height(),
                     storageKey,
                     uploadedAt
-            ));
+            );
+            file.restrictToReplacement(command.replacesPhotoId());
+            file = fileRepository.save(file);
             String url = fileStoragePort.createDownloadUrl(storageKey, DOWNLOAD_URL_VALIDITY);
             return new FileUploadResult(
                     file.getId(),
@@ -95,23 +100,8 @@ public class FileUploadService {
         if (!CONTENT_TYPE_EXTENSIONS.containsKey(normalizedContentType)) {
             throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
         }
-        try (ByteArrayInputStream input = new ByteArrayInputStream(content)) {
-            BufferedImage image = ImageIO.read(input);
-            if (image == null) {
-                throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
-            }
-            String detectedContentType = detectContentType(content);
-            if (!normalizedContentType.equals(detectedContentType)) {
-                throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
-            }
-            return new ImageMetadata(detectedContentType, image.getWidth(), image.getHeight());
-        } catch (IOException exception) {
-            throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT, exception);
-        }
-    }
-
-    private String detectContentType(byte[] content) throws IOException {
-        try (var stream = ImageIO.createImageInputStream(new ByteArrayInputStream(content))) {
+        try (var input = new ByteArrayInputStream(content);
+                var stream = ImageIO.createImageInputStream(input)) {
             if (stream == null) {
                 throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
             }
@@ -121,14 +111,26 @@ public class FileUploadService {
             }
             var reader = readers.next();
             try {
-                return switch (reader.getFormatName().toLowerCase(Locale.ROOT)) {
+                String detectedContentType = switch (reader.getFormatName().toLowerCase(Locale.ROOT)) {
                     case "jpeg", "jpg" -> "image/jpeg";
                     case "png" -> "image/png";
                     default -> throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
                 };
+                if (!normalizedContentType.equals(detectedContentType)) {
+                    throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
+                }
+                reader.setInput(stream, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0) {
+                    throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT);
+                }
+                return new ImageMetadata(detectedContentType, width, height);
             } finally {
                 reader.dispose();
             }
+        } catch (IOException exception) {
+            throw new BusinessException(FileErrorCode.INVALID_FILE_FORMAT, exception);
         }
     }
 

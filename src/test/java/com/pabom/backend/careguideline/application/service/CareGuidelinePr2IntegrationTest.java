@@ -453,7 +453,7 @@ class CareGuidelinePr2IntegrationTest {
                 pet.id(), "FEED", FeedingOutcome.NOT_OBSERVED));
 
         assertThat(recordService.list(owner.getId(), pet.id(), "FEED", null,
-                null, null, false, null, 20).items())
+                null, null, null, 20).items())
                 .extracting(item -> item.outcome(), item -> item.detailSummary())
                 .contains(tuple(FeedingOutcome.EATING_TRACE_FOUND, "먹은 흔적 있음"),
                         tuple(FeedingOutcome.EATING_TRACE_NOT_FOUND, "먹은 흔적 없음"),

@@ -33,7 +33,9 @@ class TodayQueryServiceTest {
                 mock(CareItemCodeMappingJpaRepository.class), mock(SpeciesJpaRepository.class),
                 new RoutineDueDateCalculator(),
                 Clock.fixed(Instant.parse("2026-11-02T15:30:00Z"), ZoneOffset.UTC), environment,
-                mock(PetRoutineQueryService.class), new ObjectMapper());
+                mock(PetRoutineQueryService.class), new ObjectMapper(),
+                mock(com.pabom.backend.record.application.service.RecordService.class),
+                mock(com.pabom.backend.file.application.service.PhotoUsageService.class));
 
         assertThat(service.get(1L, null, LocalDate.of(2020, 1, 1)).date())
                 .isEqualTo(LocalDate.of(2026, 11, 3));

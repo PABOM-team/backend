@@ -14,6 +14,7 @@ import com.pabom.backend.user.domain.entity.WithdrawalCleanupJob;
 import com.pabom.backend.user.domain.repository.RefreshTokenRepository;
 import com.pabom.backend.user.domain.type.CleanupJobStatus;
 import com.pabom.backend.user.infrastructure.persistence.WithdrawalCleanupJobJpaRepository;
+import com.pabom.backend.user.domain.repository.UserRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +46,7 @@ public class WithdrawalCleanupService {
     private final NotificationLogRepository notificationLogRepository;
     private final TransactionTemplate transactions;
     private final Clock clock;
+    private final UserRepository users;
 
     public void processDueJobs() {
         Instant now = clock.instant();
@@ -78,6 +80,7 @@ public class WithdrawalCleanupService {
             }
 
             transactions.executeWithoutResult(status -> {
+                users.findByIdForUpdate(userId).orElseThrow();
                 // 탈퇴의 24시간 정책을 유지하기 위해 개체 보존 기간과 무관하게 참조부터 정리한다.
                 List<Long> petIds = petRepository.findAllIncludingDeletedByUserId(userId).stream()
                         .map(com.pabom.backend.pet.domain.entity.Pet::getId).toList();

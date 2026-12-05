@@ -23,6 +23,7 @@ import com.pabom.backend.record.infrastructure.persistence.*;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import com.pabom.backend.file.application.service.PhotoUsageService;
 import java.time.*;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -51,6 +52,7 @@ public class RoutineActionService {
     private final RoutineDueDateCalculator dueDates;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final PhotoUsageService photoUsage;
     private final FeedingOutcomePolicy feedingOutcomes;
     private final ServerEventRecorder serverEvents;
 
@@ -168,6 +170,7 @@ public class RoutineActionService {
     }
 
     private Context ownedActiveContext(Long userId, Long routineId) {
+        photoUsage.lockOwner(userId);
         Long petId = routines.findPetIdById(routineId)
                 .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
         Pet pet = pets.findActiveByIdAndUserIdForUpdate(petId, userId)

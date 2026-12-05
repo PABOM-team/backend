@@ -48,7 +48,8 @@ class UserControllerTest {
         RefreshTokenCookieManager cookies = new RefreshTokenCookieManager(new AuthWebProperties(
                 List.of("http://localhost"), false, "Lax"));
         mockMvc = MockMvcBuilders.standaloneSetup(
-                        new UserController(profileService, withdrawalService, cookies))
+                        new UserController(profileService, org.mockito.Mockito.mock(
+                                com.pabom.backend.file.application.service.PhotoUsageService.class), withdrawalService, cookies))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

@@ -48,6 +48,7 @@ import jakarta.persistence.EntityManager;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import com.pabom.backend.record.presentation.response.PetPhotosResponse;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -235,6 +236,79 @@ class RecordServiceIntegrationTest {
             assertThat(responses.has("400") && responses.has("404")).isTrue();
             assertThat(operation.path("security").isEmpty()).isFalse();
         }
+    }
+
+    @Test
+    void photosApiReturnsGroupsDimensionsAndAnInclusiveAnchor() throws Exception {
+        Instant at = clock.instant().minusSeconds(3600);
+        File firstFile = albumFile(owner, FilePurpose.RECORD_PHOTO);
+        CareRecord first = albumRecord("MEMO", at, firstFile);
+        CareRecord anchor = albumRecord("MEMO", at, albumFile(owner, FilePurpose.RECORD_PHOTO));
+        CareRecord latest = albumRecord("WEIGHT", at.plusSeconds(1), albumFile(owner, FilePurpose.RECORD_PHOTO));
+        jdbc.update("update files set width = 0, height = 0 where id = ?", firstFile.getId());
+        org.mockito.Mockito.when(storage.createDownloadUrl(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(Duration.ofMinutes(10)))).thenReturn("https://example.com/photo");
+
+        var summary = service.photosSummary(owner.getId(), pet.getId());
+        assertThat(summary.totalPhotoCount()).isEqualTo(3);
+        assertThat(summary.totalItemCount()).isEqualTo(3);
+        assertThat(summary.recent()).extracting(PetPhotosResponse.Recent::itemId)
+                .containsExactly(latest.getId(), anchor.getId(), first.getId());
+        assertThat(summary.kinds()).extracting(PetPhotosResponse.Kind::kind).containsExactly("MEMO", "WEIGHT");
+        assertThat(summary.kinds().getFirst().photoCount()).isEqualTo(2);
+        assertThat(summary.kinds().getFirst().itemCount()).isEqualTo(2);
+
+        String path = "/api/v1/pets/" + pet.getId() + "/photos";
+        String authorization = "Bearer " + tokens.issueAccessToken(owner.getId(), clock.instant()).value();
+        var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)
+                        .header("Authorization", authorization).param("kind", "MEMO").param("size", "1")
+                        .param("startItemId", anchor.getId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.items[0].recordId").value(anchor.getId()))
+                .andExpect(jsonPath("$.success.data.items[0].itemType").value("RECORD"))
+                .andExpect(jsonPath("$.success.data.items[0].photos[0].order").value(0))
+                .andReturn().getResponse();
+        String cursor = mapper.readTree(response.getContentAsString()).at("/success/data/nextCursor").asText();
+        var second = service.photos(owner.getId(), pet.getId(), "MEMO", cursor, 1, null);
+        assertThat(second.items()).extracting(PetPhotosResponse.Item::recordId).containsExactly(first.getId());
+        assertThat(second.items().getFirst().photos().getFirst().width()).isNull();
+        assertThat(second.items().getFirst().photos().getFirst().height()).isNull();
+        assertThat(second.nextCursor()).isNull();
+        assertError(() -> service.photos(owner.getId(), pet.getId(), "MEMO", null, 1, latest.getId()),
+                RecordErrorCode.RECORD_NOT_FOUND);
+        assertError(() -> service.photosSummary(other.getId(), pet.getId()),
+                com.pabom.backend.pet.domain.error.PetErrorCode.PET_NOT_FOUND);
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/users/me/photo-usage")
+                        .header("Authorization", authorization))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.used").value(3))
+                .andExpect(jsonPath("$.success.data.limit").value(200))
+                .andExpect(jsonPath("$.success.data.warnAt").value(160));
+        var preview = service.list(owner.getId(), pet.getId(), null, null, null, null, null, 10).items().getFirst();
+        assertThat(preview.photoCount()).isOne();
+        assertThat(preview.firstPhoto().photoId()).isEqualTo(latest.getPhotoFileId());
+    }
+
+    @Test
+    void swaggerDocumentsPhotoContractsAndRestoreErrors() throws Exception {
+        var response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/v3/api-docs"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var paths = mapper.readTree(response.getContentAsString()).path("paths");
+        assertThat(paths.path("/api/v1/pets/{petId}/photos/summary").path("get").path("responses").has("200")).isTrue();
+        assertThat(paths.path("/api/v1/users/me/photo-usage").path("get").path("responses").has("200")).isTrue();
+        var photos = paths.path("/api/v1/pets/{petId}/photos").path("get");
+        assertThat(photos.path("parameters").findValuesAsText("name")).contains("kind", "cursor", "size", "startItemId");
+        for (var write : List.of(paths.path("/api/v1/records").path("post"),
+                paths.path("/api/v1/records/{recordId}").path("patch"))) {
+            var invalidArray = write.at("/responses/400/content/application~1json/examples/PHOTO_FILE_IDS_UNSUPPORTED/value");
+            assertThat(invalidArray.at("/error/code").asText()).isEqualTo("VALIDATION_FAILED");
+            assertThat(invalidArray.at("/error/details/field").asText()).isEqualTo("photoFileIds");
+        }
+        var list = paths.path("/api/v1/records").path("get");
+        assertThat(list.path("parameters").findValuesAsText("name")).doesNotContain("includeDeleted");
+        assertThat(paths.path("/api/v1/records/{recordId}/restore").path("post").path("responses").path("409")
+                .findValues("PHOTO_LIMIT_EXCEEDED")).isNotEmpty();
     }
 
     private String albumPath() {
@@ -486,18 +560,18 @@ class RecordServiceIntegrationTest {
         RecordMutationResponse first=service.create(owner.getId(),request(UUID.randomUUID(),"FEEDING",FeedingOutcome.ATE_PART,null,null,"a",TimePrecision.EXACT));
         service.create(owner.getId(),request(UUID.randomUUID(),"WEIGHT",null,BigDecimal.TEN,null,null,TimePrecision.EXACT));
         service.create(owner.getId(),request(UUID.randomUUID(),"MEMO",null,null,null,"c",TimePrecision.EXACT));
-        RecordListResponse page1=service.list(owner.getId(),pet.getId(),null,null,LocalDate.now(clock).minusDays(2),LocalDate.now(clock),false,null,2);
+        RecordListResponse page1=service.list(owner.getId(),pet.getId(),null,null,LocalDate.now(clock).minusDays(2),LocalDate.now(clock),null,2);
         assertThat(page1.items()).hasSize(2); assertThat(page1.nextCursor()).isNotNull(); assertThat(page1.lastFeeding()).isNotNull();
-        assertThat(service.list(owner.getId(),pet.getId(),null,null,null,null,false,page1.nextCursor(),2).lastFeeding()).isNull();
-        assertError(() -> service.list(owner.getId(),null,null,null,LocalDate.now(clock).minusDays(366),LocalDate.now(clock),false,null,20),com.pabom.backend.auth.domain.error.AuthErrorCode.VALIDATION_FAILED);
+        assertThat(service.list(owner.getId(),pet.getId(),null,null,null,null,page1.nextCursor(),2).lastFeeding()).isNull();
+        assertError(() -> service.list(owner.getId(),null,null,null,LocalDate.now(clock).minusDays(366),LocalDate.now(clock),null,20),com.pabom.backend.auth.domain.error.AuthErrorCode.VALIDATION_FAILED);
         UpdateRecordRequest update=new UpdateRecordRequest(); update.setRevisionNo(1); update.setMemo("수정");
         RecordMutationResponse edited=service.update(owner.getId(),first.record().id(),update);
         assertThat(edited.record().revisionNo()).isEqualTo(2);
         assertError(() -> service.update(owner.getId(),first.record().id(),update),RecordErrorCode.RECORD_CONFLICT);
-        DeleteRecordResponse deleted=service.delete(owner.getId(),first.record().id()); service.delete(owner.getId(),first.record().id());
+        DeleteRecordResponse deleted=service.delete(owner.getId(),first.record().id());
+        assertThat(service.delete(owner.getId(),first.record().id()).restorableUntil()).isEqualTo(deleted.restorableUntil());
         assertThat(revisions.countByCareRecordIdAndChangeType(first.record().id(),RevisionChangeType.DELETE)).isEqualTo(1);
-        assertThat(service.get(owner.getId(),first.record().id()).record().deletedAt())
-                .isCloseTo(deleted.deletedAt(), within(1, java.time.temporal.ChronoUnit.MICROS));
+        assertError(() -> service.get(owner.getId(), first.record().id()), RecordErrorCode.RECORD_NOT_FOUND);
         RecordMutationResponse restored=service.restore(owner.getId(),first.record().id()); assertThat(restored.record().deletedAt()).isNull();
         assertThat(service.get(owner.getId(),first.record().id()).revisions()).extracting(RevisionResponse::changeType).containsExactly(RevisionChangeType.EDIT,RevisionChangeType.DELETE,RevisionChangeType.RESTORE);
         assertError(() -> service.restore(owner.getId(),first.record().id()),RecordErrorCode.RECORD_NOT_DELETED);
@@ -535,6 +609,16 @@ class RecordServiceIntegrationTest {
         RoutineActionResult completed=routineActions.complete(owner.getId(),routine.getId(),new CompleteRoutineRequest(UUID.randomUUID(),
                 OffsetDateTime.now(clock).minusMinutes(1),TimePrecision.EXACT,FeedingOutcome.ATE_ALL,null,null,null));
         assertThat(todayTask(routine, today).status()).isEqualTo(TodayTaskStatus.DONE);
+        assertThat(todayTask(routine, today).lastRecord().photoCount()).isZero();
+
+        File attached = albumFile(owner, FilePurpose.RECORD_PHOTO);
+        UpdateRecordRequest edit = new UpdateRecordRequest();
+        edit.setRevisionNo(1);
+        edit.setPhotoFileId(attached.getId());
+        service.update(owner.getId(), completed.record().id(), edit);
+        var preview = todayTask(routine, today).lastRecord();
+        assertThat(preview.photoCount()).isOne();
+        assertThat(preview.firstPhoto().photoId()).isEqualTo(attached.getId());
 
         service.delete(owner.getId(),completed.record().id());
 
@@ -646,7 +730,7 @@ class RecordServiceIntegrationTest {
         assertThat(records.findById(alreadyDeleted.record().id()).orElseThrow().getDeletedAt()).isEqualTo(originalDeletedAt);
         assertThat(revisions.countByCareRecordIdAndChangeType(active.record().id(),RevisionChangeType.DELETE)).isZero();
         assertThat(revisions.countByCareRecordIdAndChangeType(alreadyDeleted.record().id(),RevisionChangeType.DELETE)).isEqualTo(1);
-        assertThat(service.list(owner.getId(),null,null,null,null,null,true,null,20).items()).isEmpty();
+        assertThat(service.list(owner.getId(),null,null,null,null,null,null,20).items()).isEmpty();
         assertError(() -> service.get(owner.getId(),active.record().id()),RecordErrorCode.RECORD_NOT_FOUND);
         assertError(() -> service.restore(owner.getId(),alreadyDeleted.record().id()),RecordErrorCode.RECORD_NOT_FOUND);
         assertError(() -> service.create(owner.getId(),request(UUID.randomUUID(),"MEMO",null,null,null,"new",TimePrecision.EXACT)),

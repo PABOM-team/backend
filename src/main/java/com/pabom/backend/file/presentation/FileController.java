@@ -18,6 +18,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.time.ZoneId;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -46,6 +47,7 @@ public class FileController implements FileControllerDocs {
     public ResponseEntity<ApiResponseBody<FileUploadResponse>> upload(
             @RequestPart("file") MultipartFile file,
             @RequestParam("purpose") FilePurpose purpose,
+            @RequestParam(required = false) Long replacesPhotoId,
             @AuthenticationPrincipal AuthUser authUser,
             HttpServletRequest request
     ) {
@@ -54,7 +56,8 @@ public class FileController implements FileControllerDocs {
                 authUser.userId(),
                 purpose,
                 file.getContentType(),
-                readBytes(file)
+                readBytes(file),
+                replacesPhotoId
         ));
         FileUploadResponse response = new FileUploadResponse(
                 result.id(),
@@ -85,7 +88,7 @@ public class FileController implements FileControllerDocs {
                 result.expiresAt().atZone(RESPONSE_ZONE).toOffsetDateTime(),
                 result.contentType()
         );
-        return ResponseEntity.ok(ApiResponseBody.success(response, request));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponseBody.success(response, request));
     }
 
     private byte[] readBytes(MultipartFile file) {

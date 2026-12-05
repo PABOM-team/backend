@@ -367,15 +367,15 @@ class PetServiceIntegrationTest {
     void validatesPhotoOwnershipAndPurpose() {
         File photo = fileRepository.save(File.temporary(
                 owner.getId(), FilePurpose.PET_PHOTO, "image/png", 3, 1, 1,
-                "pets/owner-photo.png", Instant.parse("2026-10-18T00:00:00Z")
+                "pets/owner-photo.png", Instant.now()
         ));
         File otherPhoto = fileRepository.save(File.temporary(
                 other.getId(), FilePurpose.PET_PHOTO, "image/png", 3, 1, 1,
-                "pets/other-photo.png", Instant.parse("2026-10-18T00:00:00Z")
+                "pets/other-photo.png", Instant.now()
         ));
         File wrongPurpose = fileRepository.save(File.temporary(
                 owner.getId(), FilePurpose.RECORD_PHOTO, "image/png", 3, 1, 1,
-                "records/wrong-purpose.png", Instant.parse("2026-10-18T00:00:00Z")
+                "records/wrong-purpose.png", Instant.now()
         ));
 
         CreatePetCommand valid = withPhoto(command(List.of(), null), photo.getId());

@@ -29,6 +29,22 @@ class RecordControllerTest {
     }
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"[]", "[301]", "[301,302]"})
+    void rejectsPhotoFileIdsOnCreateAndUpdate(String photoFileIds) throws Exception {
+        String create = createBody().trim().replace("}", ",\"photoFileIds\":" + photoFileIds + "}");
+        String update = "{\"revisionNo\":1,\"photoFileIds\":" + photoFileIds + "}";
+        for (var request : List.of(post("/api/v1/records").content(create),
+                patch("/api/v1/records/1").content(update))) {
+            mvc.perform(request.contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.error.details.field").value("photoFileIds"))
+                    .andExpect(jsonPath("$.error.details.message").value("photoFileIds 대신 단일 photoFileId를 사용하세요."));
+        }
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
     @Test void exposesSixAuthenticatedEndpointsWithSpecifiedStatuses() throws Exception {
         mvc.perform(get("/api/v1/records")).andExpect(status().isOk()).andExpect(jsonPath("$.resultType").value("SUCCESS"));
         mvc.perform(post("/api/v1/records").contentType(MediaType.APPLICATION_JSON).content(createBody()))
@@ -45,7 +61,7 @@ class RecordControllerTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
         mvc.perform(patch("/api/v1/records/1").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
-        given(service.list(eq(7L),isNull(),isNull(),isNull(),isNull(),isNull(),eq(false),isNull(),eq(51)))
+        given(service.list(eq(7L),isNull(),isNull(),isNull(),isNull(),isNull(),isNull(),eq(51)))
                 .willThrow(new BusinessException(com.pabom.backend.auth.domain.error.AuthErrorCode.VALIDATION_FAILED));
         mvc.perform(get("/api/v1/records?size=51")).andExpect(status().isBadRequest());
     }

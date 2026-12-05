@@ -2,6 +2,8 @@ package com.pabom.backend.careguideline.application.result;
 
 import com.pabom.backend.record.domain.type.FeedingOutcome;
 import com.pabom.backend.record.domain.type.RecordType;
+import com.pabom.backend.record.presentation.response.FirstPhotoResponse;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -34,5 +36,6 @@ public record TodayResult(
             LastRecord lastRecord) {}
 
     public record LastRecord(Long recordId, RecordType recordType, OffsetDateTime occurredAt,
-            FeedingOutcome outcome, BigDecimal value, String unit) {}
+            FeedingOutcome outcome, BigDecimal value, String unit,
+            @Schema(nullable = true) FirstPhotoResponse firstPhoto, int photoCount) {}
 }

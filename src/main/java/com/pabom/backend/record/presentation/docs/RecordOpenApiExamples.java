@@ -11,7 +11,7 @@ public final class RecordOpenApiExamples {
         {"revisionNo":1,"outcome":"EATING_TRACE_NOT_FOUND","detail":{"foodName":"인공 사료"},"memo":"먹은 흔적이 없음을 확인했습니다."}
         """;
     public static final String LIST_SUCCESS = SUCCESS_PREFIX + """
-        {"items":[{"id":902,"petId":12,"petName":"리플","itemCode":"FEED","itemName":"급여","recordType":"DONE","occurredAt":"2026-10-20T20:05:11+09:00","timePrecision":"EXACT","createdAt":"2026-10-20T20:05:11+09:00","outcome":"EATING_TRACE_FOUND","needsResult":false,"valueNum":null,"unit":null,"detailSummary":"먹은 흔적 있음","memoPreview":"인공 사료 급여","reasonCode":null,"hasPhoto":false,"isEdited":false,"source":"MANUAL","deletedAt":null}],"nextCursor":null,"lastFeeding":{"petId":12,"recordId":902,"occurredAt":"2026-10-20T20:05:11+09:00","outcome":"EATING_TRACE_FOUND"}}
+        {"items":[{"id":902,"petId":12,"petName":"리플","itemCode":"FEED","itemName":"급여","recordType":"DONE","occurredAt":"2026-10-20T20:05:11+09:00","timePrecision":"EXACT","createdAt":"2026-10-20T20:05:11+09:00","outcome":"EATING_TRACE_FOUND","needsResult":false,"valueNum":null,"unit":null,"detailSummary":"먹은 흔적 있음","memoPreview":"인공 사료 급여","reasonCode":null,"hasPhoto":false,"firstPhoto":null,"photoCount":0,"isEdited":false,"source":"MANUAL","deletedAt":null}],"nextCursor":null,"lastFeeding":{"petId":12,"recordId":902,"occurredAt":"2026-10-20T20:05:11+09:00","outcome":"EATING_TRACE_FOUND"}}
         """ + SUCCESS_SUFFIX;
     public static final String CREATE_SUCCESS = SUCCESS_PREFIX + """
         {"record":{"id":904,"petId":12,"petName":"리플","routineId":null,"itemCode":"FEED","itemName":"급여","recordType":"DONE","source":"MANUAL","occurredAt":"2026-10-20T20:05:11+09:00","timePrecision":"EXACT","createdAt":"2026-10-20T20:05:11+09:00","updatedAt":"2026-10-20T20:05:11+09:00","outcome":"EATING_TRACE_FOUND","valueNum":null,"unit":null,"detail":{"foodName":"인공 사료"},"memo":"인공 사료에서 먹은 흔적을 확인했어요.","reasonCode":null,"photo":null,"standardVersionLabel":null,"revisionNo":1,"deletedAt":null,"restorableUntil":null},"routineUpdated":null}
@@ -26,7 +26,7 @@ public final class RecordOpenApiExamples {
         {"record":{"id":902,"petId":12,"petName":"리플","routineId":null,"itemCode":"FEED","itemName":"급여","recordType":"DONE","source":"MANUAL","occurredAt":"2026-10-20T20:05:11+09:00","timePrecision":"EXACT","createdAt":"2026-10-20T20:05:11+09:00","updatedAt":"2026-10-20T20:10:00+09:00","outcome":"EATING_TRACE_NOT_FOUND","valueNum":null,"unit":null,"detail":{"foodName":"인공 사료"},"memo":"먹은 흔적이 없음을 확인했습니다.","reasonCode":null,"photo":null,"standardVersionLabel":null,"revisionNo":2,"deletedAt":null,"restorableUntil":null},"routineUpdated":null}
         """ + SUCCESS_SUFFIX;
     public static final String DELETE_SUCCESS = SUCCESS_PREFIX + """
-        {"recordId":902,"deletedAt":"2026-10-20T20:05:15+09:00","restorableUntil":"2026-11-19T20:05:15+09:00","routineUpdated":null}
+        {"recordId":902,"deletedAt":"2026-10-20T20:05:15+09:00","restorableUntil":"2026-10-20T20:05:20+09:00","routineUpdated":null}
         """ + SUCCESS_SUFFIX;
     public static final String RESTORE_SUCCESS = SUCCESS_PREFIX + """
         {"record":{"id":902,"petId":12,"petName":"리플","routineId":null,"itemCode":"FEEDING","itemName":"먹이 주기","recordType":"DONE","source":"MANUAL","occurredAt":"2026-10-19T20:05:00+09:00","timePrecision":"EXACT","createdAt":"2026-10-20T20:05:11+09:00","updatedAt":"2026-10-20T20:15:00+09:00","outcome":"ATE_PART","valueNum":null,"unit":null,"detail":null,"memo":null,"photo":null,"standardVersionLabel":null,"revisionNo":3,"deletedAt":null,"restorableUntil":null},"routineUpdated":null}
@@ -34,6 +34,12 @@ public final class RecordOpenApiExamples {
     private static final String E1 = "{\"resultType\":\"FAIL\",\"success\":null,\"error\":{\"code\":\"";
     private static final String E2 = "\",\"message\":\"";
     private static final String E3 = "\",\"details\":null},\"meta\":{\"timestamp\":\"2026-10-20T11:00:00\",\"path\":\"/api/v1/records\"}}";
+    public static final String PHOTO_LIMIT_EXCEEDED = E1 + "PHOTO_LIMIT_EXCEEDED" + E2 + "사진 보유 한도를 초과했습니다." + E3;
+    private static final String PHOTO_FILE_IDS_ERROR = E1 + "VALIDATION_FAILED" + E2
+            + "요청값이 누락되었거나 올바르지 않습니다.\",\"details\":{\"field\":\"photoFileIds\",\"message\":\"photoFileIds 대신 단일 photoFileId를 사용하세요.\"}},"
+            + "\"meta\":{\"timestamp\":\"2026-12-05T00:00:00\",\"path\":\"";
+    public static final String CREATE_PHOTO_FILE_IDS_UNSUPPORTED = PHOTO_FILE_IDS_ERROR + "/api/v1/records\"}}";
+    public static final String UPDATE_PHOTO_FILE_IDS_UNSUPPORTED = PHOTO_FILE_IDS_ERROR + "/api/v1/records/902\"}}";
     public static final String VALIDATION_FAILED = E1 + "VALIDATION_FAILED" + E2 + "요청값이 누락되었거나 올바르지 않습니다." + E3;
     public static final String AUTH_REQUIRED = E1 + "AUTH_REQUIRED" + E2 + "인증이 필요합니다." + E3;
     public static final String TOKEN_EXPIRED = E1 + "TOKEN_EXPIRED" + E2 + "Access Token이 만료되었습니다." + E3;

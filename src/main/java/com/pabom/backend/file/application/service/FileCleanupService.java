@@ -7,6 +7,7 @@ import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.record.domain.entity.CareRecord;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
+import com.pabom.backend.user.domain.repository.UserRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collection;
@@ -32,18 +33,20 @@ public class FileCleanupService {
     private final CareRecordJpaRepository records;
     private final FileStoragePort storage;
     private final Clock clock;
+    private final UserRepository users;
     private final TransactionTemplate transactions;
     private final int batchSize;
     private final long retryDelayMs;
 
     public FileCleanupService(FileJpaRepository files, CareRecordJpaRepository records, FileStoragePort storage,
-            Clock clock, PlatformTransactionManager manager,
+            Clock clock, UserRepository users, PlatformTransactionManager manager,
             @Value("${app.files.cleanup-batch-size:50}") int batchSize,
             @Value("${app.files.cleanup-retry-delay-ms:300000}") long retryDelayMs) {
         this.files = files;
         this.records = records;
         this.storage = storage;
         this.clock = clock;
+        this.users = users;
         this.batchSize = batchSize;
         this.retryDelayMs = retryDelayMs;
         this.transactions = new TransactionTemplate(manager);
@@ -59,7 +62,7 @@ public class FileCleanupService {
                 PageRequest.of(0, batchSize)).forEach(id -> process(id, false));
     }
 
-    // 호출자가 참조를 해제하는 트랜잭션에서 후보를 등록한다. 후보 상태에서는 아직 재사용할 수 있다.
+    // 호출자가 참조를 변경하는 트랜잭션에서 후보를 등록한다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void registerReleasedFiles(Collection<Long> ids) {
         if (!ids.isEmpty()) {
@@ -70,14 +73,6 @@ public class FileCleanupService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void registerWithdrawnOwner(Long ownerId) {
         files.registerOwnerCleanup(ownerId, clock.instant());
-    }
-
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void lockPreviousBeforeNewPhoto(Long previous, Long next) {
-        // 두 사진을 교차 변경해도 파일 행은 ID 오름차순으로 잠근다.
-        if (previous != null && next != null && previous < next) {
-            files.findForCleanup(previous);
-        }
     }
 
     @Transactional(propagation = Propagation.NEVER)
@@ -112,6 +107,10 @@ public class FileCleanupService {
     }
 
     private boolean claim(Long id, boolean immediate) {
+        // 기록 FK를 해제할 때 첨부·복원과 같은 사용자 잠금부터 획득한다.
+        if (files.findOwnerId(id).flatMap(users::findByIdForUpdate).isEmpty()) {
+            return false;
+        }
         var file = files.findForCleanup(id).orElse(null);
         Instant now = clock.instant();
         Instant restoreCutoff = now.minus(CareRecord.RESTORE_WINDOW);
@@ -122,7 +121,7 @@ public class FileCleanupService {
         if ((!immediate && due.isAfter(now)) || !files.isUnreferenced(id, restoreCutoff, now.minus(Pet.DELETE_RETENTION))) {
             return false;
         }
-        // 복구 기한을 지난 현재 FK만 해제한다. 정정 이력과 복구 가능 기록은 위에서 보호한다.
+        // 복구 기한을 지난 현재 FK만 해제한다. 정정 이력은 사진 ID를 계속 보존한다.
         records.detachExpiredPhoto(id, restoreCutoff);
         // 상태가 커밋된 뒤에만 S3에 접근하며, 등록 경로도 같은 파일 잠금을 사용한다.
         file.queueCleanup(now);

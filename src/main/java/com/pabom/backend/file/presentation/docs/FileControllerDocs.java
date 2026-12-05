@@ -25,7 +25,7 @@ public interface FileControllerDocs {
 
     @Operation(
             summary = "파일 업로드",
-            description = "JPEG/PNG 사진을 TEMP 상태로 업로드합니다. PET_PHOTO와 RECORD_PHOTO만 지원합니다.",
+            description = "JPEG/PNG 사진을 TEMP 상태로 업로드합니다. PET_PHOTO와 RECORD_PHOTO만 지원합니다. 최대 50MB이며 이미지 헤더에서 형식과 크기를 확인합니다. 한도에서 교체하려면 현재 사진 ID를 replacesPhotoId로 전달하세요.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION),
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
                     required = true,
@@ -47,10 +47,19 @@ public interface FileControllerDocs {
                             @ExampleObject(name = "미지원 파일 용도", value = UNSUPPORTED_PURPOSE_EXAMPLE),
                             @ExampleObject(name = "필수 필드 누락", value = VALIDATION_FAILED_EXAMPLE)
                     })),
-            @ApiResponse(responseCode = "401", description = "INVALID_TOKEN: 인증 실패",
-                    content = @Content(mediaType = "application/json",
-                            examples = @ExampleObject(name = "인증 실패", value = INVALID_TOKEN_EXAMPLE))),
-            @ApiResponse(responseCode = "413", description = "FILE_TOO_LARGE: 사진 크기 10MB 초과",
+            @ApiResponse(responseCode = "401", description = "인증 오류",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "INVALID_TOKEN", value = INVALID_TOKEN_EXAMPLE),
+                            @ExampleObject(name = "TOKEN_INVALID", value = UPLOAD_TOKEN_INVALID),
+                            @ExampleObject(name = "USER_WITHDRAWN", value = UPLOAD_USER_WITHDRAWN)
+                    })),
+            @ApiResponse(responseCode = "404", description = "소유한 현재 교체 대상 사진 없음",
+                    content = @Content(mediaType = "application/json", examples =
+                            @ExampleObject(name = "FILE_NOT_FOUND", value = UPLOAD_TARGET_NOT_FOUND_EXAMPLE))),
+            @ApiResponse(responseCode = "409", description = "사진 보유 한도 초과",
+                    content = @Content(mediaType = "application/json", examples =
+                            @ExampleObject(name = "PHOTO_LIMIT_EXCEEDED", value = PHOTO_LIMIT_EXCEEDED_EXAMPLE))),
+            @ApiResponse(responseCode = "413", description = "FILE_TOO_LARGE: 사진 크기 50MB 초과",
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(name = "파일 크기 초과", value = FILE_TOO_LARGE_EXAMPLE))),
             @ApiResponse(responseCode = "500",
@@ -63,15 +72,16 @@ public interface FileControllerDocs {
     ResponseEntity<ApiResponseBody<FileUploadResponse>> upload(
             @Parameter(description = "업로드할 JPEG/PNG 파일", required = true,
                     schema = @Schema(type = "string", format = "binary")) MultipartFile file,
-            @Parameter(description = "PET_PHOTO, RECORD_PHOTO, DEATH_EVIDENCE, REPORT_RECEIPT", required = true)
+            @Parameter(description = "PET_PHOTO, RECORD_PHOTO", required = true)
             FilePurpose purpose,
+            @Parameter(description = "교체할 현재 사진의 파일 ID") Long replacesPhotoId,
             @Parameter(hidden = true) AuthUser authUser,
             @Parameter(hidden = true) HttpServletRequest request
     );
 
     @Operation(
             summary = "파일 조회 URL 발급",
-            description = "소유한 접근 가능 파일에 대해 10분간 유효한 Presigned URL을 JSON으로 반환합니다.",
+            description = "현재 첨부된 사진 또는 만료 전 미첨부 업로드에 10분간 유효한 Presigned URL을 발급합니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION)
     )
     @ApiResponses({
@@ -79,9 +89,12 @@ public interface FileControllerDocs {
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ApiResponseBody.class),
                             examples = @ExampleObject(name = "조회 성공", value = DOWNLOAD_SUCCESS_EXAMPLE))),
-            @ApiResponse(responseCode = "401", description = "INVALID_TOKEN: 인증 실패",
-                    content = @Content(mediaType = "application/json",
-                            examples = @ExampleObject(name = "인증 실패", value = INVALID_TOKEN_EXAMPLE))),
+            @ApiResponse(responseCode = "401", description = "인증 오류",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "INVALID_TOKEN", value = DOWNLOAD_INVALID_TOKEN),
+                            @ExampleObject(name = "TOKEN_INVALID", value = DOWNLOAD_TOKEN_INVALID),
+                            @ExampleObject(name = "USER_WITHDRAWN", value = DOWNLOAD_USER_WITHDRAWN)
+                    })),
             @ApiResponse(responseCode = "404",
                     description = "FILE_NOT_FOUND: 파일 없음, 타인 소유 또는 삭제된 파일",
                     content = @Content(mediaType = "application/json",
@@ -96,6 +109,25 @@ public interface FileControllerDocs {
             @Parameter(hidden = true) HttpServletRequest request
     );
 
+    String FILE_AUTH_ERROR = "{\"resultType\":\"FAIL\",\"success\":null,\"error\":{\"code\":\"";
+    String FILE_AUTH_META = "\",\"details\":null},\"meta\":{\"timestamp\":\"2026-12-05T00:00:00\",\"path\":\"";
+    String UPLOAD_TOKEN_INVALID = FILE_AUTH_ERROR + "TOKEN_INVALID\",\"message\":\"Access Token이 유효하지 않습니다."
+            + FILE_AUTH_META + "/api/v1/files\"}}";
+    String UPLOAD_USER_WITHDRAWN = FILE_AUTH_ERROR + "USER_WITHDRAWN\",\"message\":\"탈퇴한 사용자입니다."
+            + FILE_AUTH_META + "/api/v1/files\"}}";
+    String DOWNLOAD_INVALID_TOKEN = FILE_AUTH_ERROR + "INVALID_TOKEN\",\"message\":\"유효하지 않거나 만료된 인증 토큰입니다."
+            + FILE_AUTH_META + "/api/v1/files/301\"}}";
+    String DOWNLOAD_TOKEN_INVALID = FILE_AUTH_ERROR + "TOKEN_INVALID\",\"message\":\"Access Token이 유효하지 않습니다."
+            + FILE_AUTH_META + "/api/v1/files/301\"}}";
+    String DOWNLOAD_USER_WITHDRAWN = FILE_AUTH_ERROR + "USER_WITHDRAWN\",\"message\":\"탈퇴한 사용자입니다."
+            + FILE_AUTH_META + "/api/v1/files/301\"}}";
+
+    String UPLOAD_TARGET_NOT_FOUND_EXAMPLE = """
+            {"resultType":"FAIL","success":null,"error":{"code":"FILE_NOT_FOUND","message":"파일을 찾을 수 없습니다.","details":null},"meta":{"timestamp":"2026-10-24T01:00:00","path":"/api/v1/files"}}
+            """;
+    String PHOTO_LIMIT_EXCEEDED_EXAMPLE = """
+            {"resultType":"FAIL","success":null,"error":{"code":"PHOTO_LIMIT_EXCEEDED","message":"사진 보유 한도를 초과했습니다.","details":null},"meta":{"timestamp":"2026-10-24T01:00:00","path":"/api/v1/files"}}
+            """;
     String UPLOAD_SUCCESS_EXAMPLE = """
             {
               "resultType":"SUCCESS",

@@ -27,6 +27,7 @@ import com.pabom.backend.record.infrastructure.persistence.CareItemJpaRepository
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.RoutineJpaRepository;
 import com.pabom.backend.species.domain.entity.LifeStage;
+import com.pabom.backend.file.application.service.PhotoUsageService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -52,6 +53,7 @@ public class RoutineCommandService {
     private final ApplicableCareGuidelineService applicableGuidelines;
     private final RoutineDueDateCalculator dueDates;
     private final Clock clock;
+    private final PhotoUsageService photoUsage;
     private final ServerEventRecorder serverEvents;
 
     @Transactional
@@ -172,6 +174,7 @@ public class RoutineCommandService {
     }
 
     private Context ownedContext(Long userId, Long routineId) {
+        photoUsage.lockOwner(userId);
         Long petId = routines.findPetIdById(routineId)
                 .orElseThrow(() -> new BusinessException(RoutineErrorCode.ROUTINE_NOT_FOUND));
         Pet pet = pets.findActiveByIdAndUserIdForUpdate(petId, userId)

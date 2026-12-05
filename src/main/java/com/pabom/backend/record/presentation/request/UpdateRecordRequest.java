@@ -2,6 +2,7 @@ package com.pabom.backend.record.presentation.request;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.pabom.backend.record.domain.type.FeedingOutcome;
 import com.pabom.backend.record.domain.type.TimePrecision;
@@ -16,6 +17,15 @@ public class UpdateRecordRequest {
     private OffsetDateTime occurredAt; private TimePrecision timePrecision; private FeedingOutcome outcome;
     private BigDecimal valueNum; private JsonNode detail;
     @Size(max = 200) private String memo; @Positive private Long photoFileId;
+    @Null(message = "photoFileIds 대신 단일 photoFileId를 사용하세요.")
+    @Schema(hidden = true)
+    private JsonNode photoFileIds;
+
+    @JsonSetter("photoFileIds")
+    public void setPhotoFileIds(JsonNode value) {
+        photoFileIds = value == null || value.isNull() ? null : value;
+    }
+
     private final Set<String> present = new HashSet<>();
     private final Set<String> notEditable = new HashSet<>();
 
