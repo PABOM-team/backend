@@ -27,18 +27,35 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
     @Query("select count(r) " + ALBUM_FROM)
     long countAlbumPhotos(Long userId, Long petId, boolean allItems, List<Long> itemIds);
 
-    @Query("select r as record, i as item, f.storageKey as storageKey " + ALBUM_FROM + """
+    @Query("select i.code as kind, i.name as label, count(r) as photoCount "
+            + ALBUM_FROM + " group by i.code, i.name order by count(r) desc, i.code")
+    List<AlbumKind> countAlbumKinds(Long userId, Long petId, boolean allItems, List<Long> itemIds);
+
+    interface AlbumKind {
+        String getKind();
+        String getLabel();
+        long getPhotoCount();
+    }
+
+    @Query("select r " + ALBUM_FROM + " and r.id = :recordId")
+    Optional<CareRecord> findAlbumAnchor(Long userId, Long petId, boolean allItems, List<Long> itemIds,
+            Long recordId);
+
+    @Query("select r as record, i as item, f.storageKey as storageKey, f.width as width, f.height as height "
+            + ALBUM_FROM + """
             and (:cursorAt is null or r.occurredAt < :cursorAt
-                 or (r.occurredAt = :cursorAt and r.id < :cursorId))
+                 or (r.occurredAt = :cursorAt and (r.id < :cursorId or (:inclusive = true and r.id = :cursorId))))
             order by r.occurredAt desc, r.id desc
             """)
     List<AlbumPhoto> findAlbumPhotos(Long userId, Long petId, boolean allItems, List<Long> itemIds,
-            Instant cursorAt, Long cursorId, Pageable page);
+            Instant cursorAt, Long cursorId, boolean inclusive, Pageable page);
 
     interface AlbumPhoto {
         CareRecord getRecord();
         CareItem getItem();
         String getStorageKey();
+        Integer getWidth();
+        Integer getHeight();
     }
 
     Optional<CareRecord> findByUserIdAndClientRequestId(Long userId, String clientRequestId);
@@ -79,7 +96,7 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
     List<Long> findPhotoFileIdsByPetId(@Param("petId") Long petId);
 
     @Modifying
-    @Query("update CareRecord r set r.photoFileId = null where r.photoFileId = :fileId and r.deletedAt < :cutoff")
+    @Query("update CareRecord r set r.photoFileId = null where r.photoFileId = :fileId and r.deletedAt <= :cutoff")
     int detachExpiredPhoto(@Param("fileId") Long fileId, @Param("cutoff") Instant cutoff);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)

@@ -34,6 +34,7 @@ import com.pabom.backend.global.response.ApiResponseBody;
 import com.pabom.backend.global.security.AuthUser;
 import com.pabom.backend.pet.application.service.PetCommandService;
 import com.pabom.backend.pet.application.service.PetQueryService;
+import com.pabom.backend.pet.presentation.docs.PetOpenApiExamples;
 import com.pabom.backend.pet.presentation.request.CreatePetRequest;
 import com.pabom.backend.pet.presentation.request.UpdatePetRequest;
 import com.pabom.backend.pet.presentation.response.PetResponse;
@@ -148,6 +149,10 @@ public class PetController {
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
                             examples = @ExampleObject(name = "SPECIES_NOT_FOUND", value = SPECIES_NOT_FOUND))),
+            @ApiResponse(responseCode = "409", description = "사진 보유 한도 초과",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                            examples = @ExampleObject(name = "PHOTO_LIMIT_EXCEEDED", value = PetOpenApiExamples.CREATE_PHOTO_LIMIT))),
             @ApiResponse(responseCode = "422", description = "성장 단계와 정확성 조합 검증 실패",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
@@ -270,10 +275,13 @@ public class PetController {
                                     @ExampleObject(name = "LIFE_STAGE_INVALID", value = LIFE_STAGE_INVALID),
                                     @ExampleObject(name = "CARE_STANDARD_DATA_MISSING", value = CARE_STANDARD_DATA_MISSING)
                             })),
-            @ApiResponse(responseCode = "409", description = "GUIDELINE_VERSION_CONFLICT",
+            @ApiResponse(responseCode = "409", description = "가이드라인 버전 충돌 또는 사진 보유 한도 초과",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
-                            examples = @ExampleObject(name = "GUIDELINE_VERSION_CONFLICT", value = GUIDELINE_VERSION_CONFLICT)))
+                            examples = {
+                                    @ExampleObject(name = "GUIDELINE_VERSION_CONFLICT", value = GUIDELINE_VERSION_CONFLICT),
+                                    @ExampleObject(name = "PHOTO_LIMIT_EXCEEDED", value = PetOpenApiExamples.UPDATE_PHOTO_LIMIT)
+                            }))
     })
     public ResponseEntity<ApiResponseBody<PetResponse>> update(
             @PathVariable Long petId,

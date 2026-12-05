@@ -2,6 +2,10 @@ package com.pabom.backend.pet.presentation.docs;
 
 public final class PetOpenApiExamples {
 
+    private static final String PHOTO_LIMIT_START = "{\"resultType\":\"FAIL\",\"success\":null,\"error\":{\"code\":\"PHOTO_LIMIT_EXCEEDED\",\"message\":\"사진 보유 한도를 초과했습니다.\",\"details\":null},\"meta\":{\"timestamp\":\"2026-12-05T00:00:00\",\"path\":\"";
+    public static final String CREATE_PHOTO_LIMIT = PHOTO_LIMIT_START + "/api/v1/pets\"}}";
+    public static final String UPDATE_PHOTO_LIMIT = PHOTO_LIMIT_START + "/api/v1/pets/12\"}}";
+
     private PetOpenApiExamples() {
     }
 

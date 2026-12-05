@@ -55,6 +55,17 @@ public class File {
     @Column(name = "cleanup_retry_at")
     private Instant cleanupRetryAt;
 
+    @Column(name = "replaces_photo_id")
+    private Long replacesPhotoId;
+
+    public Long getReplacesPhotoId() {
+        return replacesPhotoId;
+    }
+
+    public void restrictToReplacement(Long replacesPhotoId) {
+        this.replacesPhotoId = replacesPhotoId;
+    }
+
     protected File() {
     }
 

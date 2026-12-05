@@ -38,15 +38,18 @@ class FileUploadServiceTest {
     private FileRepository fileRepository;
     private FileStoragePort fileStoragePort;
     private FileUploadService service;
+    private PhotoUsageService photoUsage;
 
     @BeforeEach
     void setUp() {
         fileRepository = org.mockito.Mockito.mock(FileRepository.class);
         fileStoragePort = org.mockito.Mockito.mock(FileStoragePort.class);
+        photoUsage = org.mockito.Mockito.mock(PhotoUsageService.class);
         service = new FileUploadService(
                 fileRepository,
                 fileStoragePort,
-                Clock.fixed(NOW, ZoneOffset.UTC)
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                photoUsage
         );
         given(fileRepository.save(any(File.class))).willAnswer(invocation -> invocation.getArgument(0));
         given(fileStoragePort.createDownloadUrl(anyString(), any())).willReturn("https://signed.example/file");
@@ -82,7 +85,7 @@ class FileUploadServiceTest {
     }
 
     @Test
-    void rejectsImageLargerThanTenMegabytes() {
+    void rejectsImageLargerThanFiftyMegabytes() {
         byte[] content = new byte[(int) FileUploadService.MAX_IMAGE_SIZE_BYTES + 1];
 
         assertError(
@@ -102,6 +105,50 @@ class FileUploadServiceTest {
                 new UploadFileCommand(1L, FilePurpose.PET_PHOTO, "image/jpeg", image("png", 3, 2)),
                 FileErrorCode.INVALID_FILE_FORMAT
         );
+        verifyNoInteractions(fileRepository, fileStoragePort);
+    }
+
+    @Test
+    void rejectsGifEvenWhenDeclaredAsSupportedMimeType() throws Exception {
+        byte[] gif = image("gif", 3, 2);
+        assertError(new UploadFileCommand(1L, FilePurpose.PET_PHOTO, "image/gif", gif),
+                FileErrorCode.INVALID_FILE_FORMAT);
+        assertError(new UploadFileCommand(1L, FilePurpose.PET_PHOTO, "image/png", gif),
+                FileErrorCode.INVALID_FILE_FORMAT);
+        verifyNoInteractions(fileRepository, fileStoragePort);
+    }
+
+    @Test
+    void readsLargePngDimensionsWithoutDecodingPixels() throws Exception {
+        // IHDR만 있는 PNG는 전체 이미지로 디코딩할 수 없다.
+        byte[] header = java.util.Arrays.copyOf(image("png", 3, 2), 33);
+        var fields = java.nio.ByteBuffer.wrap(header);
+        fields.putInt(16, 65_536);
+        fields.putInt(20, 65_536);
+        var checksum = new java.util.zip.CRC32();
+        checksum.update(header, 12, 17);
+        fields.putInt(29, (int) checksum.getValue());
+
+        var result = service.upload(new UploadFileCommand(1L, FilePurpose.PET_PHOTO, "image/png", header));
+
+        assertThat(result.width()).isEqualTo(65_536);
+        assertThat(result.height()).isEqualTo(65_536);
+    }
+
+    @Test
+    void rejectsPngWhenDimensionsCannotBeRead() throws Exception {
+        byte[] truncated = java.util.Arrays.copyOf(image("png", 3, 2), 16);
+        assertError(new UploadFileCommand(1L, FilePurpose.PET_PHOTO, "image/png", truncated),
+                FileErrorCode.INVALID_FILE_FORMAT);
+        verifyNoInteractions(fileRepository, fileStoragePort);
+    }
+
+    @Test
+    void checksQuotaBeforeReadingImageMetadata() {
+        willThrow(new BusinessException(FileErrorCode.PHOTO_LIMIT_EXCEEDED))
+                .given(photoUsage).validateUpload(1L, FilePurpose.PET_PHOTO, null);
+        assertError(new UploadFileCommand(1L, FilePurpose.PET_PHOTO, "image/png", new byte[]{1}),
+                FileErrorCode.PHOTO_LIMIT_EXCEEDED);
         verifyNoInteractions(fileRepository, fileStoragePort);
     }
 

@@ -6,6 +6,7 @@ import com.pabom.backend.pet.infrastructure.persistence.PetJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordRevisionJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.RoutineJpaRepository;
+import com.pabom.backend.user.domain.repository.UserRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashSet;
@@ -31,6 +32,7 @@ public class PetCleanupService {
     private final FileCleanupService fileCleanup;
     private final TransactionTemplate transactions;
     private final Clock clock;
+    private final UserRepository users;
 
     public void processDuePets() {
         Instant cutoff = clock.instant().minus(Pet.DELETE_RETENTION);
@@ -51,6 +53,9 @@ public class PetCleanupService {
     }
 
     private Set<Long> purge(Long petId) {
+        if (pets.findOwnerId(petId).flatMap(users::findByIdForUpdate).isEmpty()) {
+            return Set.of();
+        }
         Pet pet = pets.findDeletedByIdForUpdate(petId).orElse(null);
         if (pet == null || pet.getDeletedAt().isAfter(clock.instant().minus(Pet.DELETE_RETENTION))) {
             return Set.of();

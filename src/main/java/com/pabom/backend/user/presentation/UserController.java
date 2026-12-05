@@ -3,6 +3,7 @@ package com.pabom.backend.user.presentation;
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.auth.presentation.cookie.RefreshTokenCookieManager;
 import com.pabom.backend.global.error.BaseErrorCode;
+import com.pabom.backend.file.application.service.PhotoUsageService;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.global.response.ApiResponseBody;
 import com.pabom.backend.global.security.AuthUser;
@@ -30,8 +31,18 @@ import org.springframework.web.bind.annotation.RestController;
 public class UserController implements UserControllerDocs {
 
     private final UserProfileService profileService;
+    private final PhotoUsageService photoUsage;
+
     private final WithdrawalService withdrawalService;
     private final RefreshTokenCookieManager refreshTokenCookieManager;
+
+    @Override
+    @GetMapping("/me/photo-usage")
+    public ResponseEntity<ApiResponseBody<PhotoUsageService.Usage>> photoUsage(
+            @AuthenticationPrincipal AuthUser authUser, HttpServletRequest request) {
+        requireAuthentication(authUser, request);
+        return ResponseEntity.ok(ApiResponseBody.success(photoUsage.usage(authUser.userId()), request));
+    }
 
     @Override
     @GetMapping("/me")

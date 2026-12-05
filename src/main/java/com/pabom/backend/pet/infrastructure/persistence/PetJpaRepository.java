@@ -14,6 +14,9 @@ import org.springframework.data.domain.Pageable;
 
 public interface PetJpaRepository extends JpaRepository<Pet, Long> {
 
+    @Query("select p.userId from Pet p where p.id = :petId")
+    Optional<Long> findOwnerId(Long petId);
+
     @Query("select distinct p from Pet p left join fetch p.morphs "
             + "where p.userId = :userId and p.clientRequestId = :clientRequestId")
     Optional<Pet> findOwnedByClientRequestId(

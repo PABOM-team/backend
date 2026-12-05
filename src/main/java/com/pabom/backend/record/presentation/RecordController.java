@@ -29,12 +29,11 @@ public class RecordController implements RecordControllerDocs {
             @RequestParam(required=false) Long petId, @RequestParam(required=false) String itemCodes,
             @RequestParam(required=false) RecordType recordType, @RequestParam(required=false) LocalDate from,
             @RequestParam(required=false) LocalDate to,
-            @RequestParam(defaultValue="false") boolean includeDeleted,
             @RequestParam(required=false) String cursor, @RequestParam(defaultValue="20") int size,
             @AuthenticationPrincipal AuthUser authUser, HttpServletRequest request) {
         requireAuthentication(authUser, request);
-        return ResponseEntity.ok(ApiResponseBody.success(service.list(authUser.userId(), petId, itemCodes,
-                recordType, from, to, includeDeleted, cursor, size), request));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponseBody.success(service.list(authUser.userId(), petId, itemCodes,
+                recordType, from, to, cursor, size), request));
     }
 
     @Override @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)

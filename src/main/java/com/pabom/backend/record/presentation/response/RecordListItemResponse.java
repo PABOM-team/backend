@@ -12,4 +12,5 @@ public record RecordListItemResponse(Long id, Long petId, String petName, String
         @Schema(nullable = true) String unit, String detailSummary,
         @Schema(nullable = true) String memoPreview, @Schema(nullable = true) SkipReasonCode reasonCode,
         boolean hasPhoto, boolean isEdited,
-        RecordSource source, @Schema(nullable = true) OffsetDateTime deletedAt) {}
+        RecordSource source, @Schema(nullable = true) OffsetDateTime deletedAt,
+        @Schema(nullable = true) FirstPhotoResponse firstPhoto, int photoCount) {}

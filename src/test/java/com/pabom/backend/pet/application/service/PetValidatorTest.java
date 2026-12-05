@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 
-import com.pabom.backend.file.domain.repository.FileRepository;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.pet.domain.error.PetErrorCode;
 import com.pabom.backend.pet.domain.type.Certainty;
@@ -30,7 +29,6 @@ class PetValidatorTest {
                 mock(SpeciesRepository.class),
                 mock(MorphRepository.class),
                 lifeStageRepository,
-                mock(FileRepository.class),
                 Clock.systemUTC()
         );
     }

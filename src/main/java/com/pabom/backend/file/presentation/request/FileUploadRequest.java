@@ -9,6 +9,7 @@ public record FileUploadRequest(
         @Schema(type = "string", format = "binary", description = "JPEG 또는 PNG 이미지", requiredMode = Schema.RequiredMode.REQUIRED)
         MultipartFile file,
         @Schema(description = "파일 용도. 현재 PET_PHOTO, RECORD_PHOTO만 업로드 가능", requiredMode = Schema.RequiredMode.REQUIRED)
-        FilePurpose purpose
+        FilePurpose purpose,
+        @Schema(description = "교체할 현재 사진의 파일 ID", nullable = true) Long replacesPhotoId
 ) {
 }

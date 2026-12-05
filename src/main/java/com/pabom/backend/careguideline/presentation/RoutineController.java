@@ -23,6 +23,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -50,7 +51,7 @@ public class RoutineController implements RoutineControllerDocs {
             @AuthenticationPrincipal AuthUser authUser,
             HttpServletRequest request) {
         requireAuthentication(authUser, request);
-        return ResponseEntity.ok(ApiResponseBody.success(
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponseBody.success(
                 todayQueryService.get(authUser.userId(), petId, date), request));
     }
 

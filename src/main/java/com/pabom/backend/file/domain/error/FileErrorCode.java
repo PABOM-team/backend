@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 @Getter
 @RequiredArgsConstructor
 public enum FileErrorCode implements BaseErrorCode {
+    PHOTO_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "PHOTO_LIMIT_EXCEEDED", "사진 보유 한도를 초과했습니다."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "FILE_NOT_FOUND", "파일을 찾을 수 없습니다."),
     FILE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", "파일 크기가 허용 범위를 초과했습니다."),
     INVALID_FILE_FORMAT(HttpStatus.BAD_REQUEST, "INVALID_FILE_FORMAT", "유효한 이미지 파일이 아닙니다."),

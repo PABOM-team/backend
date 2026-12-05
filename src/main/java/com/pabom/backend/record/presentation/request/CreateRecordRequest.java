@@ -32,13 +32,16 @@ public record CreateRecordRequest(
         @Schema(nullable = true, minimum = "0", maximum = "600000", example = "3500",
                 description = "기록 시작부터 저장 버튼을 누를 때까지의 밀리초. 값이 유효하지 않으면 저장만 진행합니다.")
         Integer uxDurationMs,
-        @JsonIgnore Integer eventDurationMs
+        @JsonIgnore Integer eventDurationMs,
+        @Null(message = "photoFileIds 대신 단일 photoFileId를 사용하세요.")
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        @Schema(hidden = true) JsonNode photoFileIds
 ) {
     public CreateRecordRequest(UUID clientRequestId, Long petId, String itemCode, OffsetDateTime occurredAt,
                                TimePrecision timePrecision, FeedingOutcome outcome, BigDecimal valueNum,
                                JsonNode detail, String memo, Long photoFileId, Integer uxDurationMs) {
         this(clientRequestId, petId, itemCode, occurredAt, timePrecision, outcome, valueNum, detail, memo,
-                photoFileId, UxDuration.normalize(uxDurationMs), UxDuration.normalize(uxDurationMs));
+                photoFileId, UxDuration.normalize(uxDurationMs), UxDuration.normalize(uxDurationMs), null);
     }
 
     @JsonCreator
@@ -53,11 +56,13 @@ public record CreateRecordRequest(
             @JsonProperty("detail") JsonNode detail,
             @JsonProperty("memo") String memo,
             @JsonProperty("photoFileId") Long photoFileId,
+            @JsonProperty("photoFileIds") JsonNode photoFileIds,
             @JsonProperty("uxDurationMs") @JsonDeserialize(using = DurationInputDeserializer.class) DurationInput duration
     ) {
         return new CreateRecordRequest(clientRequestId, petId, itemCode, occurredAt, timePrecision, outcome,
                 valueNum, detail, memo, photoFileId, duration == null ? null : duration.legacyValue(),
-                duration == null ? null : duration.eventValue());
+                duration == null ? null : duration.eventValue(),
+                photoFileIds == null || photoFileIds.isNull() ? null : photoFileIds);
     }
 
     public record DurationInput(Integer legacyValue, Integer eventValue) {}

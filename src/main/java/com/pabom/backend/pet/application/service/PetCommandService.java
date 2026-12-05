@@ -1,6 +1,8 @@
 package com.pabom.backend.pet.application.service;
 
 import com.pabom.backend.file.application.service.FileCleanupService;
+import com.pabom.backend.file.application.service.PhotoUsageService;
+import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.careguideline.application.service.InitialRoutineCreationService;
 import com.pabom.backend.event.application.service.ServerEventRecorder;
@@ -37,6 +39,7 @@ public class PetCommandService {
     private final PetValidator validator;
     private final FileCleanupService fileCleanup;
     private final Clock clock;
+    private final PhotoUsageService photoUsage;
     private final SpeciesRepository speciesRepository;
     private final ServerEventRecorder serverEvents;
     private final CareRecordJpaRepository careRecordRepository;
@@ -44,6 +47,7 @@ public class PetCommandService {
 
     @Transactional
     public PetResult create(Long userId, CreatePetCommand command) {
+        photoUsage.lockOwner(userId);
         if (command.clientRequestId() == null) {
             throw new BusinessException(AuthErrorCode.VALIDATION_FAILED);
         }
@@ -63,7 +67,7 @@ public class PetCommandService {
         validator.validateMorphCombination(morphs, customMorph);
         validator.validateHatchedAt(command.hatchedAt());
         validator.validateAdoptedAt(command.adoptedAt());
-        validator.validatePhoto(command.photoFileId(), userId);
+        photoUsage.validateAttachment(userId, FilePurpose.PET_PHOTO, null, command.photoFileId());
 
         Certainty stageCertainty = defaultCertainty(command.stageCertainty());
         validator.validateLifeStage(command.lifeStageId(), stageCertainty);
@@ -99,6 +103,7 @@ public class PetCommandService {
 
     @Transactional
     public void delete(Long userId, Long petId) {
+        photoUsage.lockOwner(userId);
         Pet pet = petRepository.findActiveByIdAndUserIdForUpdate(petId, userId)
                 .orElseThrow(() -> new BusinessException(PetErrorCode.PET_NOT_FOUND));
         Instant now = clock.instant();
@@ -108,6 +113,7 @@ public class PetCommandService {
 
     @Transactional
     public PetResult update(Long userId, Long petId, UpdatePetCommand command) {
+        photoUsage.lockOwner(userId);
         Pet pet = petRepository.findActiveByIdAndUserIdForUpdate(petId, userId)
                 .orElseThrow(() -> new BusinessException(PetErrorCode.PET_NOT_FOUND));
         Long previousLifeStageId = pet.getLifeStageId();
@@ -166,8 +172,7 @@ public class PetCommandService {
         Long previousPhotoId = pet.getPhotoFileId();
         if (command.photoFileId().present()) {
             Long nextPhotoId = command.photoFileId().value();
-            fileCleanup.lockPreviousBeforeNewPhoto(previousPhotoId, nextPhotoId);
-            validator.validatePhoto(nextPhotoId, userId);
+            photoUsage.validateAttachment(userId, FilePurpose.PET_PHOTO, previousPhotoId, nextPhotoId);
             pet.updatePhotoFileId(nextPhotoId, now);
         }
         Pet saved = petRepository.save(pet);

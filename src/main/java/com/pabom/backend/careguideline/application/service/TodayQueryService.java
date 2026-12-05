@@ -10,6 +10,8 @@ import com.pabom.backend.careguideline.application.result.TodayTaskStatus;
 import com.pabom.backend.careguideline.domain.entity.CareItemCodeMapping;
 import com.pabom.backend.careguideline.infrastructure.persistence.CareItemCodeMappingJpaRepository;
 import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.file.application.service.PhotoUsageService;
+import com.pabom.backend.record.application.service.RecordService;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.pet.domain.error.PetErrorCode;
 import com.pabom.backend.pet.domain.repository.PetRepository;
@@ -62,17 +64,20 @@ public class TodayQueryService {
     private final Environment environment;
     private final PetRoutineQueryService petRoutineQueryService;
     private final ObjectMapper objectMapper;
+    private final RecordService recordService;
+    private final PhotoUsageService photoUsage;
 
     public TodayResult get(Long userId, Long petId, LocalDate requestedDate) {
-        return build(userId, petId, resolveDate(requestedDate));
+        photoUsage.requireActiveUser(userId);
+        return build(userId, petId, resolveDate(requestedDate), true);
     }
 
     /** 서버 내부(케어 알림 발송)용. 프로필과 관계없이 지정한 날짜 기준으로 조회한다. */
     public TodayResult getForDate(Long userId, LocalDate date) {
-        return build(userId, null, date);
+        return build(userId, null, date, false);
     }
 
-    private TodayResult build(Long userId, Long petId, LocalDate date) {
+    private TodayResult build(Long userId, Long petId, LocalDate date, boolean includePhotos) {
         List<Pet> ownedPets = ownedActivePets(userId, petId);
         if (ownedPets.isEmpty()) return empty(date, TodayEmptyReason.NO_PETS);
 
@@ -148,7 +153,7 @@ public class TodayQueryService {
                     new TodayResult.Task(routine.getId(), code, item.getName(), status, taskDueDate,
                             routine.getPostponedBaseDue(), overdueDays, item.getGuidelineRecordType(),
                             item.getUnit(), foodName(code, routine, todayRecord, defaultFoodNameByRoutine),
-                            lastRecord(last, item)));
+                            lastRecord(last, item, includePhotos)));
         }
 
         Comparator<TodayResult.Task> taskOrder = Comparator
@@ -215,11 +220,12 @@ public class TodayQueryService {
         return TodayTaskStatus.DONE;
     }
 
-    private TodayResult.LastRecord lastRecord(CareRecord record, CareItem item) {
+    private TodayResult.LastRecord lastRecord(CareRecord record, CareItem item, boolean includePhotos) {
         if (record == null) return null;
+        var firstPhoto = includePhotos ? recordService.firstPhoto(record) : null;
         return new TodayResult.LastRecord(record.getId(), record.getRecordType(),
                 OffsetDateTime.ofInstant(record.getOccurredAt(), RoutineDueDateCalculator.SERVICE_ZONE),
-                record.getOutcome(), record.getValueNum(), item.getUnit());
+                record.getOutcome(), record.getValueNum(), item.getUnit(), firstPhoto, firstPhoto == null ? 0 : 1);
     }
 
     private String foodName(String itemCode, Routine routine, CareRecord todayRecord,

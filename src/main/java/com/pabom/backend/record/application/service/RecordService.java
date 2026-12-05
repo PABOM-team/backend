@@ -10,7 +10,7 @@ import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.file.application.service.FileCleanupService;
 import com.pabom.backend.file.domain.entity.File;
-import com.pabom.backend.file.domain.error.FileErrorCode;
+import com.pabom.backend.file.application.service.PhotoUsageService;
 import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.domain.type.FileStatus;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
@@ -25,7 +25,6 @@ import com.pabom.backend.record.domain.type.*;
 import com.pabom.backend.record.infrastructure.persistence.*;
 import com.pabom.backend.record.presentation.request.*;
 import com.pabom.backend.record.presentation.response.*;
-import com.pabom.backend.user.domain.repository.UserRepository;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -51,7 +50,6 @@ public class RecordService {
     private static final Pattern CONTACT = Pattern.compile("(?i)(?:[\\w.%+-]+@[\\w.-]+\\.[a-z]{2,}|(?:\\+?82[- .]?)?0?1[016789][- .]?\\d{3,4}[- .]?\\d{4})");
 
     private final CareRecordJpaRepository records;
-    private final UserRepository users;
     private final CareRecordRevisionJpaRepository revisions;
     private final CareItemJpaRepository items;
     private final RoutineJpaRepository routines;
@@ -62,11 +60,13 @@ public class RecordService {
     private final ObjectMapper objectMapper;
     private final ServerEventRecorder serverEvents;
     private final Clock clock;
+    private final PhotoUsageService photoUsage;
     private final RoutineDueDateCalculator dueDates;
     private final FeedingOutcomePolicy feedingOutcomes;
 
     @Transactional
     public RecordMutationResponse create(Long userId, CreateRecordRequest request) {
+        photoUsage.lockOwner(userId);
         Pet pet = ownedPetForUpdate(userId, request.petId());
         // uxDurationMs를 포함한 기존 요청 해시로 재시도를 판별하고, 기존 기록을 반환할 때 이벤트를 추가하지 않는다.
         String hash = requestHash(request);
@@ -86,7 +86,7 @@ public class RecordService {
         Routine routine = routines.findByPetIdAndCareItemIdAndActiveTrue(pet.getId(), item.getId()).orElse(null);
         feedingOutcomes.validate(pet, item,
                 routine == null ? null : routine.getGuidelineVersionId(), request.outcome());
-        validatePhoto(userId, request.photoFileId());
+        photoUsage.validateAttachment(userId, FilePurpose.RECORD_PHOTO, null, request.photoFileId());
         Instant now = clock.instant();
         CareRecord saved = records.saveAndFlush(CareRecord.manual(userId, pet.getId(), item.getId(),
                 routine == null ? null : routine.getId(), request.clientRequestId().toString(), hash,
@@ -106,9 +106,9 @@ public class RecordService {
     @Transactional(readOnly = true)
     public RecordDetailResponse get(Long userId, Long recordId) {
         CareRecord record = ownedRecord(userId, recordId);
+        photoUsage.requireActiveUser(userId);
         if (pets.findOwnedById(record.getPetId(), userId).isEmpty()) throw error(RecordErrorCode.RECORD_NOT_FOUND);
-        Instant now = clock.instant();
-        if (record.getDeletedAt() != null && record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW).isBefore(now))
+        if (record.getDeletedAt() != null)
             throw error(RecordErrorCode.RECORD_NOT_FOUND);
         List<RevisionResponse> history = revisions.findAllByCareRecordIdOrderByIdAsc(recordId).stream()
                 .map(this::toRevision).toList();
@@ -137,8 +137,7 @@ public class RecordService {
         if (request.has("outcome")) feedingOutcomes.validate(
                 pets.findById(record.getPetId()).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND)),
                 item, record.getGuidelineVersionId(), outcome);
-        fileCleanup.lockPreviousBeforeNewPhoto(previousPhotoId, photoId);
-        validatePhoto(userId, photoId);
+        photoUsage.validateAttachment(userId, FilePurpose.RECORD_PHOTO, previousPhotoId, photoId);
 
         ObjectNode before = snapshot(record);
         boolean firstResult = record.getOutcome() == null && outcome != null;
@@ -169,8 +168,12 @@ public class RecordService {
             return new DeleteRecordResponse(record.getId(), atKst(record.getDeletedAt()),
                     atKst(record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW)), currentRoutine(routine));
         }
-        Instant now = clock.instant(); ObjectNode before = snapshot(record);
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        ObjectNode before = snapshot(record);
         record.delete(now); records.saveAndFlush(record); ObjectNode after = snapshot(record);
+        if (record.getPhotoFileId() != null) {
+            fileCleanup.registerReleasedFiles(List.of(record.getPhotoFileId()));
+        }
         saveRevision(record.getId(), RevisionChangeType.DELETE, "[\"deletedAt\"]", before, after, now);
         RoutineUpdatedResponse updated = recalculate(userId, routine, now);
         serverEvents.record(EventType.RECORD_CHANGED, userId, now, Map.of("change_type", "delete"));
@@ -182,12 +185,13 @@ public class RecordService {
         CareRecord record = ownedRecordForUpdate(userId, recordId);
         if (record.getDeletedAt() == null) throw error(RecordErrorCode.RECORD_NOT_DELETED);
         Instant now = clock.instant();
-        if (record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW).isBefore(now)) throw error(RecordErrorCode.RESTORE_WINDOW_EXPIRED);
+        if (!now.isBefore(record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW))) throw error(RecordErrorCode.RESTORE_WINDOW_EXPIRED);
         Pet pet = ownedPetForUpdate(userId, record.getPetId());
         if (pet.getStatus() != PetStatus.ACTIVE) throw error(RecordErrorCode.PET_NOT_ACTIVE);
         if (record.getActionDate() != null && records.existsByRoutineIdAndActionDateAndDeletedAtIsNullAndIdNot(
                 record.getRoutineId(), record.getActionDate(), record.getId()))
             throw error(RecordErrorCode.RECORD_CONFLICT);
+        photoUsage.validateRestore(userId, record.getPhotoFileId());
         ObjectNode before = snapshot(record); record.restore(now);
         try {
             records.saveAndFlush(record);
@@ -205,16 +209,16 @@ public class RecordService {
 
     @Transactional(readOnly = true)
     public RecordListResponse list(Long userId, Long petId, String itemCodes, RecordType recordType,
-            LocalDate from, LocalDate to, boolean includeDeleted, String cursor, int size) {
+            LocalDate from, LocalDate to, String cursor, int size) {
+        photoUsage.requireActiveUser(userId);
         if (size < 1 || size > 50) throw error(AuthErrorCode.VALIDATION_FAILED);
         if (from != null && to != null && (from.isAfter(to) || ChronoUnit.DAYS.between(from, to) > 365))
             throw error(AuthErrorCode.VALIDATION_FAILED);
         if (petId != null) ownedPet(userId, petId);
         List<Long> activePetIds = pets.findActiveIdsByUserId(userId);
-        List<Long> itemIds = resolveItemIds(itemCodes);
+        List<Long> itemIds = resolveItemIds(itemCodes, true);
         Cursor decoded = cursor == null || cursor.isBlank() ? null : decodeCursor(cursor);
         final List<Long> filterItemIds = itemIds;
-        Instant deletedCutoff = clock.instant().minus(CareRecord.RESTORE_WINDOW);
         Specification<CareRecord> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("userId"), userId));
@@ -224,8 +228,7 @@ public class RecordService {
             if (recordType != null) predicates.add(cb.equal(root.get("recordType"), recordType));
             if (from != null) predicates.add(cb.greaterThanOrEqualTo(root.get("occurredAt"), from.atStartOfDay(KST).toInstant()));
             if (to != null) predicates.add(cb.lessThan(root.get("occurredAt"), to.plusDays(1).atStartOfDay(KST).toInstant()));
-            if (includeDeleted) predicates.add(cb.or(root.get("deletedAt").isNull(), cb.greaterThanOrEqualTo(root.get("deletedAt"), deletedCutoff)));
-            else predicates.add(root.get("deletedAt").isNull());
+            predicates.add(cb.isNull(root.get("deletedAt")));
             if (decoded != null) predicates.add(cb.or(
                     cb.lessThan(root.get("occurredAt"), decoded.occurredAt()),
                     cb.and(cb.equal(root.get("occurredAt"), decoded.occurredAt()), cb.lessThan(root.get("id"), decoded.id()))));
@@ -248,10 +251,10 @@ public class RecordService {
 
     @Transactional(readOnly = true)
     public AlbumSummaryResponse albumSummary(Long userId, Long petId) {
-        requireAlbumUser(userId);
+        photoUsage.requireActiveUser(userId);
         ownedPet(userId, petId);
         long total = records.countAlbumPhotos(userId, petId, true, List.of(0L));
-        var photos = records.findAlbumPhotos(userId, petId, true, List.of(0L), null, null, PageRequest.of(0, 5));
+        var photos = records.findAlbumPhotos(userId, petId, true, List.of(0L), null, null, false, PageRequest.of(0, 5));
         var preview = photos.stream().map(row -> new AlbumSummaryResponse.Item(
                 row.getRecord().getId(), row.getItem().getCode(), row.getItem().getName(),
                 atKst(row.getRecord().getOccurredAt()), photo(row.getRecord().getPhotoFileId(), row.getStorageKey())))
@@ -262,9 +265,9 @@ public class RecordService {
     @Transactional(readOnly = true)
     public AlbumResponse album(Long userId, Long petId, String itemCodes, String cursor, int size) {
         if (size < 1 || size > 50) throw error(AuthErrorCode.VALIDATION_FAILED);
-        requireAlbumUser(userId);
+        photoUsage.requireActiveUser(userId);
         Pet pet = ownedPet(userId, petId);
-        List<Long> itemIds = resolveItemIds(itemCodes);
+        List<Long> itemIds = resolveItemIds(itemCodes, true);
         boolean allItems = itemIds.isEmpty();
         // 빈 IN 목록의 DB별 차이를 피한다. 필터가 없을 때는 전체 항목 분기가 적용된다.
         if (allItems) itemIds = List.of(0L);
@@ -272,7 +275,7 @@ public class RecordService {
         if (decoded != null && decoded.id() <= 0) throw error(AuthErrorCode.VALIDATION_FAILED);
         long total = records.countAlbumPhotos(userId, petId, allItems, itemIds);
         var found = records.findAlbumPhotos(userId, petId, allItems, itemIds,
-                decoded == null ? null : decoded.occurredAt(), decoded == null ? null : decoded.id(),
+                decoded == null ? null : decoded.occurredAt(), decoded == null ? null : decoded.id(), false,
                 PageRequest.of(0, size + 1));
         boolean hasNext = found.size() > size;
         var page = hasNext ? found.subList(0, size) : found;
@@ -289,18 +292,70 @@ public class RecordService {
                 hasNext ? encodeCursor(page.getLast().getRecord()) : null);
     }
 
-    private void requireAlbumUser(Long userId) {
-        // JWT가 아직 유효해도 탈퇴 직후에는 파일 정리가 끝나기 전에 사진 URL을 발급하지 않는다.
-        var user = users.findById(userId).orElseThrow(() -> error(AuthErrorCode.TOKEN_INVALID));
-        if (user.isWithdrawn()) throw error(AuthErrorCode.USER_WITHDRAWN);
+    @Transactional(readOnly = true)
+    public PetPhotosResponse.Summary photosSummary(Long userId, Long petId) {
+        photoUsage.requireActiveUser(userId);
+        ownedPet(userId, petId);
+        var kinds = records.countAlbumKinds(userId, petId, true, List.of(0L)).stream()
+                .map(row -> new PetPhotosResponse.Kind(row.getKind(), row.getLabel(), row.getPhotoCount(), row.getPhotoCount()))
+                .toList();
+        long total = kinds.stream().mapToLong(PetPhotosResponse.Kind::photoCount).sum();
+        var recent = records.findAlbumPhotos(userId, petId, true, List.of(0L), null, null, false, PageRequest.of(0, 5))
+                .stream().map(row -> {
+                    var photo = photo(row.getRecord().getPhotoFileId(), row.getStorageKey());
+                    return new PetPhotosResponse.Recent(photo.fileId(), photo.url(), row.getRecord().getId());
+                }).toList();
+        return new PetPhotosResponse.Summary(total, total, recent, kinds);
     }
 
-    private List<Long> resolveItemIds(String itemCodes) {
+    @Transactional(readOnly = true)
+    public PetPhotosResponse photos(Long userId, Long petId, String kind, String cursor, int size, Long startItemId) {
+        if (size < 1 || size > 50 || (startItemId != null
+                && (startItemId <= 0 || (cursor != null && !cursor.isBlank())))) {
+            throw error(AuthErrorCode.VALIDATION_FAILED);
+        }
+        photoUsage.requireActiveUser(userId);
+        ownedPet(userId, petId);
+        List<Long> resolved = resolveItemIds(kind, false);
+        boolean allItems = resolved.isEmpty();
+        List<Long> itemIds = allItems ? List.of(0L) : resolved;
+        Cursor boundary = cursor == null || cursor.isBlank() ? null : decodeCursor(cursor);
+        if (startItemId != null) {
+            CareRecord anchor = records.findAlbumAnchor(userId, petId, allItems, itemIds, startItemId)
+                    .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
+            boundary = new Cursor(anchor.getOccurredAt(), anchor.getId());
+        }
+        if (boundary != null && boundary.id() <= 0) {
+            throw error(AuthErrorCode.VALIDATION_FAILED);
+        }
+        var found = records.findAlbumPhotos(userId, petId, allItems, itemIds,
+                boundary == null ? null : boundary.occurredAt(), boundary == null ? null : boundary.id(),
+                startItemId != null, PageRequest.of(0, size + 1));
+        boolean hasNext = found.size() > size;
+        var page = hasNext ? found.subList(0, size) : found;
+        var result = page.stream().map(row -> {
+            CareRecord record = row.getRecord();
+            CareItem item = row.getItem();
+            var signed = photo(record.getPhotoFileId(), row.getStorageKey());
+            var photo = new PetPhotosResponse.Photo(signed.fileId(), signed.url(),
+                    knownDimension(row.getWidth()), knownDimension(row.getHeight()), 0);
+            return new PetPhotosResponse.Item(PetPhotosResponse.ItemType.RECORD, record.getId(),
+                    atKst(record.getOccurredAt()), item.getCode(), item.getName(), record.getMemo(), List.of(photo));
+        }).toList();
+        return new PetPhotosResponse(result, hasNext ? encodeCursor(page.getLast().getRecord()) : null);
+    }
+
+    private Integer knownDimension(Integer value) {
+        return value != null && value > 0 ? value : null;
+    }
+
+    private List<Long> resolveItemIds(String itemCodes, boolean activeOnly) {
         List<Long> itemIds = List.of();
         if (itemCodes != null && !itemCodes.isBlank()) {
             itemIds = Arrays.stream(itemCodes.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                    .map(code -> items.findByCodeAndActiveTrue(code.toUpperCase(Locale.ROOT))
-                            .orElseThrow(() -> error(AuthErrorCode.VALIDATION_FAILED)))
+                    .map(code -> code.toUpperCase(Locale.ROOT))
+                    .map(code -> activeOnly ? items.findByCodeAndActiveTrue(code) : items.findByCode(code))
+                    .map(item -> item.orElseThrow(() -> error(AuthErrorCode.VALIDATION_FAILED)))
                     .map(CareItem::getId).distinct().toList();
             if (itemIds.isEmpty()) throw error(AuthErrorCode.VALIDATION_FAILED);
         }
@@ -315,6 +370,7 @@ public class RecordService {
                 .orElseThrow(() -> error(PetErrorCode.PET_NOT_FOUND));
     }
     private CareRecord ownedRecordForUpdate(Long userId, Long recordId) {
+        photoUsage.lockOwner(userId, RecordErrorCode.RECORD_NOT_FOUND);
         Long petId = records.findPetIdByIdAndUserId(recordId, userId)
                 .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
         if (pets.findActiveOwnedByIdForUpdate(petId, userId).isEmpty()) throw error(RecordErrorCode.RECORD_NOT_FOUND);
@@ -363,12 +419,6 @@ public class RecordService {
             throw error(RecordErrorCode.MEMO_CONTACT_NOT_ALLOWED);
     }
     private boolean containsContact(String value) { return value != null && CONTACT.matcher(value).find(); }
-    private void validatePhoto(Long userId, Long photoFileId) {
-        if (photoFileId == null) return;
-        File file = files.findAccessibleForUpdate(photoFileId, userId, FileStatus.DELETED)
-                .orElseThrow(() -> error(FileErrorCode.FILE_NOT_FOUND));
-        if (file.getPurpose() != FilePurpose.RECORD_PHOTO) throw error(FileErrorCode.FILE_NOT_FOUND);
-    }
     private RoutineUpdatedResponse recalculate(Long userId, Routine routine, Instant now) {
         if (routine == null) return null;
         CareRecord latest = records.findFirstByUserIdAndRoutineIdAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(
@@ -395,13 +445,7 @@ public class RecordService {
     private RecordResponse toRecord(CareRecord record) {
         Pet pet = pets.findById(record.getPetId()).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
         CareItem item = items.findById(record.getCareItemId()).orElseThrow(() -> error(RecordErrorCode.CARE_ITEM_INVALID));
-        PhotoResponse photo = null;
-        if (record.getPhotoFileId() != null) {
-            File file = files.findById(record.getPhotoFileId()).orElse(null);
-            if (file != null && file.getStatus() != FileStatus.DELETED) {
-                photo = photo(file.getId(), file.getStorageKey());
-            }
-        }
+        PhotoResponse photo = currentPhoto(record);
         return new RecordResponse(record.getId(), record.getPetId(), pet.getName(), record.getRoutineId(),
                 item.getCode(), item.getName(), record.getRecordType(), record.getSource(), atKst(record.getOccurredAt()),
                 record.getTimePrecision(), atKst(record.getCreatedAt()), atKst(record.getUpdatedAt()), record.getOutcome(),
@@ -410,6 +454,23 @@ public class RecordService {
                 record.getStandardVersionLabel(), record.getRevisionNo(), atKst(record.getDeletedAt()),
                 record.getDeletedAt() == null ? null : atKst(record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW)));
     }
+
+    public FirstPhotoResponse firstPhoto(CareRecord record) {
+        PhotoResponse photo = currentPhoto(record);
+        return photo == null ? null : new FirstPhotoResponse(photo.fileId(), photo.url());
+    }
+
+    private PhotoResponse currentPhoto(CareRecord record) {
+        if (record.getDeletedAt() == null && record.getPhotoFileId() != null) {
+            File file = files.findById(record.getPhotoFileId()).orElse(null);
+            if (file != null && file.getStatus() != FileStatus.DELETED
+                    && file.getPurpose() == FilePurpose.RECORD_PHOTO && file.getOwnerId().equals(record.getUserId())) {
+                return photo(file.getId(), file.getStorageKey());
+            }
+        }
+        return null;
+    }
+
     private PhotoResponse photo(Long fileId, String storageKey) {
         return new PhotoResponse(fileId, storage.createDownloadUrl(storageKey, RECORD_PHOTO_URL_VALIDITY));
     }
@@ -418,11 +479,12 @@ public class RecordService {
         Pet pet = pets.findById(record.getPetId()).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
         CareItem item = items.findById(record.getCareItemId()).orElseThrow(() -> error(RecordErrorCode.CARE_ITEM_INVALID));
         String preview = preview(record.getMemo(), 40);
+        FirstPhotoResponse firstPhoto = firstPhoto(record);
         return new RecordListItemResponse(record.getId(), record.getPetId(), pet.getName(), item.getCode(), item.getName(),
                 record.getRecordType(), atKst(record.getOccurredAt()), record.getTimePrecision(), atKst(record.getCreatedAt()),
                 record.getOutcome(), false, record.getValueNum(), item.getUnit(), summary(record, item), preview,
                 record.getSkipReasonCode(), record.getPhotoFileId() != null, record.getRevisionNo() > 1,
-                record.getSource(), atKst(record.getDeletedAt()));
+                record.getSource(), atKst(record.getDeletedAt()), firstPhoto, firstPhoto == null ? 0 : 1);
     }
     private String summary(CareRecord record, CareItem item) {
         if (record.getOutcome() != null) return switch (record.getOutcome()) {
@@ -451,7 +513,7 @@ public class RecordService {
     }
     private void saveRevision(Long recordId, RevisionChangeType type, String fields,
             ObjectNode before, ObjectNode after, Instant now) {
-        // 스냅샷과 파일 참조를 같은 트랜잭션에서 저장해야 교체한 이전 사진도 보호된다.
+        // 사진 파일의 정리 여부와 관계없이 정정 당시 사진 ID를 스냅샷과 함께 보존한다.
         JsonNode beforePhoto = before.get("photoFileId");
         JsonNode afterPhoto = after.get("photoFileId");
         revisions.save(CareRecordRevision.withPhotoReferences(recordId, type, fields,

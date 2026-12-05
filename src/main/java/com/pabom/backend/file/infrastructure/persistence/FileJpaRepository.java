@@ -17,17 +17,50 @@ import org.springframework.data.repository.query.Param;
 
 public interface FileJpaRepository extends JpaRepository<File, Long> {
 
-    // 현재 참조와 정정 이력을 한 쿼리로 읽어, 기록 수정 커밋의 중간 상태를 보지 않는다.
+    String LIVE_RECORD = """
+            from CareRecord r join Pet p on p.id = r.petId and p.userId = r.userId
+            where r.photoFileId = f.id and r.userId = f.ownerId and r.deletedAt is null and p.deletedAt is null
+            and f.purpose = com.pabom.backend.file.domain.type.FilePurpose.RECORD_PHOTO
+            """;
+    String LIVE_PET = """
+            from Pet p where p.photoFileId = f.id and p.userId = f.ownerId and p.deletedAt is null
+            and f.purpose = com.pabom.backend.file.domain.type.FilePurpose.PET_PHOTO
+            """;
+    String HAS_ATTACHMENT = """
+            exists (select 1 from Pet p where p.photoFileId = f.id)
+            or exists (select 1 from CareRecord r where r.photoFileId = f.id)
+            or exists (select 1 from CareRecordRevision v where v.beforePhotoFileId = f.id or v.afterPhotoFileId = f.id)
+            """;
+
+    @Query("select coalesce(sum((select count(r) " + LIVE_RECORD + ") + (select count(p) " + LIVE_PET + ")), 0)"
+            + " from File f where f.ownerId = :ownerId and f.status <> :deleted")
+    long countPhotos(Long ownerId, FileStatus deleted);
+
+    @Query("select count(f) > 0 from File f where f.id = :id and (" + HAS_ATTACHMENT + ")")
+    boolean hasAttachment(Long id);
+
+    @Query("""
+            select count(f) > 0 from File f
+            where f.id = :id and f.ownerId = :ownerId and f.purpose = :purpose and f.status <> :deleted
+            """ + "and (exists (select 1 " + LIVE_RECORD + ") or exists (select 1 " + LIVE_PET + "))")
+    boolean isLivePhoto(Long id, Long ownerId, FilePurpose purpose, FileStatus deleted);
+
+    @Query("""
+            select f from File f where f.id = :id and f.ownerId = :ownerId and f.status <> :deleted
+            """ + "and (exists (select 1 " + LIVE_RECORD + ") or exists (select 1 " + LIVE_PET + ")"
+            + " or (f.tempExpiresAt > :now and f.cleanupRetryAt is null and not (" + HAS_ATTACHMENT + ")))")
+    Optional<File> findDownloadable(Long id, Long ownerId, FileStatus deleted, Instant now);
+
+    @Query("select f.ownerId from File f where f.id = :id")
+    Optional<Long> findOwnerId(Long id);
+
+    // 개체 삭제 정책에 따라 개체 및 그 기록의 파일을 보존한다.
     String UNREFERENCED = """
             and not exists (select 1 from Pet p where p.photoFileId = f.id)
             and not exists (select 1 from CareRecord r where r.photoFileId = f.id
-                            and (r.deletedAt is null or r.deletedAt >= :restoreCutoff
+                            and (r.deletedAt is null or r.deletedAt > :restoreCutoff
                                  or exists (select 1 from Pet parent
                                             where parent.id = r.petId and parent.deletedAt > :petCutoff)))
-            and not exists (select 1 from CareRecordRevision v where v.beforePhotoFileId = f.id)
-            and not exists (select 1 from CareRecordRevision v where v.afterPhotoFileId = f.id)
-            and not exists (select 1 from CareRecordRevision v, CareRecord r
-                            where v.photoRefsUnknown = true and v.careRecordId = r.id and r.userId = f.ownerId)
             """;
 
     Optional<File> findByIdAndOwnerIdAndStatusNot(Long id, Long ownerId, FileStatus status);

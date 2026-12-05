@@ -1,8 +1,5 @@
 package com.pabom.backend.pet.application.service;
 
-import com.pabom.backend.file.domain.entity.File;
-import com.pabom.backend.file.domain.repository.FileRepository;
-import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.pet.domain.error.PetErrorCode;
 import com.pabom.backend.pet.domain.type.Certainty;
@@ -26,7 +23,6 @@ public class PetValidator {
     private final SpeciesRepository speciesRepository;
     private final MorphRepository morphRepository;
     private final LifeStageRepository lifeStageRepository;
-    private final FileRepository fileRepository;
     private final Clock clock;
 
     public void validateSpecies(Long speciesId) {
@@ -106,17 +102,6 @@ public class PetValidator {
         }
         if (lifeStageId != null && !lifeStageRepository.existsById(lifeStageId)) {
             throw new BusinessException(SpeciesErrorCode.LIFE_STAGE_INVALID);
-        }
-    }
-
-    public void validatePhoto(Long photoFileId, Long userId) {
-        if (photoFileId == null) {
-            return;
-        }
-        File file = fileRepository.findAccessibleForUpdate(photoFileId, userId)
-                .orElseThrow(() -> new BusinessException(PetErrorCode.PET_PHOTO_INVALID));
-        if (file.getPurpose() != FilePurpose.PET_PHOTO) {
-            throw new BusinessException(PetErrorCode.PET_PHOTO_INVALID);
         }
     }
 }
