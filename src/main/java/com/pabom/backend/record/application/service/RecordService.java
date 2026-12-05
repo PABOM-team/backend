@@ -250,49 +250,6 @@ public class RecordService {
     }
 
     @Transactional(readOnly = true)
-    public AlbumSummaryResponse albumSummary(Long userId, Long petId) {
-        photoUsage.requireActiveUser(userId);
-        ownedPet(userId, petId);
-        long total = records.countAlbumPhotos(userId, petId, true, List.of(0L));
-        var photos = records.findAlbumPhotos(userId, petId, true, List.of(0L), null, null, false, PageRequest.of(0, 5));
-        var preview = photos.stream().map(row -> new AlbumSummaryResponse.Item(
-                row.getRecord().getId(), row.getItem().getCode(), row.getItem().getName(),
-                atKst(row.getRecord().getOccurredAt()), photo(row.getRecord().getPhotoFileId(), row.getStorageKey())))
-                .toList();
-        return new AlbumSummaryResponse(petId, total, total - preview.size(), preview);
-    }
-
-    @Transactional(readOnly = true)
-    public AlbumResponse album(Long userId, Long petId, String itemCodes, String cursor, int size) {
-        if (size < 1 || size > 50) throw error(AuthErrorCode.VALIDATION_FAILED);
-        photoUsage.requireActiveUser(userId);
-        Pet pet = ownedPet(userId, petId);
-        List<Long> itemIds = resolveItemIds(itemCodes, true);
-        boolean allItems = itemIds.isEmpty();
-        // 빈 IN 목록의 DB별 차이를 피한다. 필터가 없을 때는 전체 항목 분기가 적용된다.
-        if (allItems) itemIds = List.of(0L);
-        Cursor decoded = cursor == null || cursor.isBlank() ? null : decodeCursor(cursor);
-        if (decoded != null && decoded.id() <= 0) throw error(AuthErrorCode.VALIDATION_FAILED);
-        long total = records.countAlbumPhotos(userId, petId, allItems, itemIds);
-        var found = records.findAlbumPhotos(userId, petId, allItems, itemIds,
-                decoded == null ? null : decoded.occurredAt(), decoded == null ? null : decoded.id(), false,
-                PageRequest.of(0, size + 1));
-        boolean hasNext = found.size() > size;
-        var page = hasNext ? found.subList(0, size) : found;
-        // 다음 페이지 확인용 행을 제외하고 응답에 포함되는 사진만 서명한다.
-        var photos = page.stream().map(row -> {
-            CareRecord record = row.getRecord();
-            CareItem item = row.getItem();
-            return new AlbumResponse.Item(record.getId(), item.getCode(), item.getName(), record.getRecordType(),
-                    atKst(record.getOccurredAt()), record.getTimePrecision(), record.getOutcome(), record.getValueNum(),
-                    item.getUnit(), summary(record, item), record.getMemo(),
-                    photo(record.getPhotoFileId(), row.getStorageKey()));
-        }).toList();
-        return new AlbumResponse(petId, pet.getName(), total, photos,
-                hasNext ? encodeCursor(page.getLast().getRecord()) : null);
-    }
-
-    @Transactional(readOnly = true)
     public PetPhotosResponse.Summary photosSummary(Long userId, Long petId) {
         photoUsage.requireActiveUser(userId);
         ownedPet(userId, petId);

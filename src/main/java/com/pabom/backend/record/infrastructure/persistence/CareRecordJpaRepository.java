@@ -24,9 +24,6 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
               and (:allItems = true or i.id in :itemIds)
             """;
 
-    @Query("select count(r) " + ALBUM_FROM)
-    long countAlbumPhotos(Long userId, Long petId, boolean allItems, List<Long> itemIds);
-
     @Query("select i.code as kind, i.name as label, count(r) as photoCount "
             + ALBUM_FROM + " group by i.code, i.name order by count(r) desc, i.code")
     List<AlbumKind> countAlbumKinds(Long userId, Long petId, boolean allItems, List<Long> itemIds);

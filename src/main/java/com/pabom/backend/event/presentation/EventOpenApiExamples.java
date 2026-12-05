@@ -14,8 +14,8 @@ final class EventOpenApiExamples {
             |---|---|---|
             | EV-04 | pet_registration_started | 등록 화면 최초 진입. entry는 WELCOME, PETS_EMPTY, PETS_LIST, HANDOVER 또는 UNKNOWN |
             | EV-08 | today_viewed | 오늘 화면 최초 데이터 렌더링. due_count, overdue_count, done_count, view_date만 저장하며 잘못되거나 누락된 값은 null |
-            | EV-10 | task_completed | API-41 성공 시 서버가 수집 |
-            | EV-12 | record_created_manual | API-51 성공 시 서버가 수집 |
+            | EV-10 | task_completed | 루틴 완료 성공 시 서버가 수집 |
+            | EV-12 | record_created_manual | 직접 기록 추가 성공 시 서버가 수집 |
 
             단순 새로고침·다른 날짜 조회에서는 EV-08을 보내지 않습니다. 재전송은 기존 eventId를 사용합니다.
             비활성·미등록·SERVER 이벤트는 UNKNOWN_EVENT로 항목별 거절합니다.

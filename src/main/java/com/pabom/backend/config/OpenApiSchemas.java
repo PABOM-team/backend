@@ -10,8 +10,6 @@ import com.pabom.backend.pet.presentation.response.PetListResponse;
 import com.pabom.backend.species.presentation.response.MorphResponse;
 import com.pabom.backend.species.presentation.response.SpeciesResponse;
 import com.pabom.backend.user.presentation.response.UserProfileResponse;
-import com.pabom.backend.record.presentation.response.AlbumResponse;
-import com.pabom.backend.record.presentation.response.AlbumSummaryResponse;
 import com.pabom.backend.record.presentation.response.*;
 import com.pabom.backend.careguideline.presentation.response.CareEnvironmentImportResponse;
 import com.pabom.backend.careguideline.presentation.response.CareGuidelineImportResponse;
@@ -102,14 +100,6 @@ public final class OpenApiSchemas {
 
     public record UserProfileSuccess(UserProfileResponse data) {
     }
-
-    public record AlbumSummaryResponseEnvelope(ResultType resultType, AlbumSummaryResponseSuccess success,
-            @Schema(nullable = true) ErrorData error, MetaData meta) {}
-    public record AlbumSummaryResponseSuccess(AlbumSummaryResponse data) {}
-
-    public record AlbumResponseEnvelope(ResultType resultType, AlbumResponseSuccess success,
-            @Schema(nullable = true) ErrorData error, MetaData meta) {}
-    public record AlbumResponseSuccess(AlbumResponse data) {}
 
     @Schema(name = "RecordListApiResponse")
     public record RecordListEnvelope(ResultType resultType, RecordListSuccess success,

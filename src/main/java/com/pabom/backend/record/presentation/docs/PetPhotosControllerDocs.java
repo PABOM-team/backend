@@ -1,7 +1,5 @@
 package com.pabom.backend.record.presentation.docs;
 
-import static com.pabom.backend.record.presentation.docs.PetAlbumControllerDocs.*;
-
 import com.pabom.backend.config.SwaggerConfig;
 import com.pabom.backend.config.OpenApiSchemas;
 import com.pabom.backend.global.response.ApiResponseBody;
@@ -18,8 +16,20 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 
-@Tag(name = "Record", description = "기록 조회 및 관리 API")
+@Tag(name = "Pet", description = "개체 관련 API")
 public interface PetPhotosControllerDocs {
+
+    String ERROR_START = "{\"resultType\":\"FAIL\",\"success\":null,\"error\":{\"code\":\"";
+    String MESSAGE = "\",\"message\":\"";
+    String DETAILS = "\",\"details\":";
+    String META = "},\"meta\":{\"timestamp\":\"2026-11-30T04:00:00\",\"path\":\"";
+    String END = "\"}}";
+    String VALIDATION_FAILED = ERROR_START + "VALIDATION_FAILED" + MESSAGE + "요청값이 누락되었거나 올바르지 않습니다." + DETAILS;
+    String AUTH_REQUIRED = ERROR_START + "AUTH_REQUIRED" + MESSAGE + "인증이 필요합니다." + DETAILS;
+    String TOKEN_EXPIRED = ERROR_START + "TOKEN_EXPIRED" + MESSAGE + "Access Token이 만료되었습니다." + DETAILS;
+    String TOKEN_INVALID = ERROR_START + "TOKEN_INVALID" + MESSAGE + "Access Token이 유효하지 않습니다." + DETAILS;
+    String USER_WITHDRAWN = ERROR_START + "USER_WITHDRAWN" + MESSAGE + "탈퇴한 사용자입니다." + DETAILS;
+    String PET_NOT_FOUND = ERROR_START + "PET_NOT_FOUND" + MESSAGE + "개체를 찾을 수 없습니다." + DETAILS;
 
     String PHOTOS_PATH = "/api/v1/pets/12/photos";
     String PHOTOS_SUMMARY_PATH = PHOTOS_PATH + "/summary";
@@ -35,7 +45,7 @@ public interface PetPhotosControllerDocs {
             {"resultType":"SUCCESS","success":{"data":{"items":[{"itemType":"RECORD","recordId":905,"date":"2026-12-05T09:00:00+09:00","kind":"FEED","kindLabel":"급여","memo":null,"photos":[{"photoId":301,"url":"https://example.com/signed","width":1600,"height":1200,"order":0}]}],"nextCursor":null}},"error":null,"meta":{"timestamp":"2026-12-05T00:00:00","path":"/api/v1/pets/12/photos"}}
             """;
 
-    @Operation(summary = "API-62 사진첩 요약", description = "최근 사진 최대 5장과 관리 항목별 집계를 반환합니다.",
+    @Operation(summary = "개체별 사진첩 요약 조회", description = "최근 사진 최대 5장과 관리 항목별 집계를 반환합니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponse(responseCode = "200", description = "요약 조회 성공", content = @Content(
             schema = @Schema(implementation = OpenApiSchemas.PetPhotosSummaryEnvelope.class), examples = {
@@ -57,7 +67,7 @@ public interface PetPhotosControllerDocs {
     ResponseEntity<ApiResponseBody<PetPhotosResponse.Summary>> photosSummary(Long petId,
             @Parameter(hidden = true) AuthUser user, @Parameter(hidden = true) HttpServletRequest request);
 
-    @Operation(summary = "API-63 사진첩 목록", description = "기록 발생 시각과 기록 ID 내림차순으로 조회합니다.",
+    @Operation(summary = "개체별 사진첩 목록 조회", description = "기록 발생 시각과 기록 ID 내림차순으로 조회합니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponse(responseCode = "200", description = "목록 조회 성공", content = @Content(
             schema = @Schema(implementation = OpenApiSchemas.PetPhotosEnvelope.class), examples = @ExampleObject(value = LIST_OK)))
