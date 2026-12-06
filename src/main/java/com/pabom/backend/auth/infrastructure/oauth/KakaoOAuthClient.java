@@ -33,7 +33,7 @@ public class KakaoOAuthClient implements KakaoOAuthClientPort {
     private static final String TOKEN_URL = "https://kauth.kakao.com/oauth/token";
     private static final String USER_INFO_URL = "https://kapi.kakao.com/v2/user/me";
     private static final String ACCESS_TOKEN_INFO_URL = "https://kapi.kakao.com/v1/user/access_token_info";
-    private static final String REQUIRED_SCOPES = "profile_nickname";
+    private static final String REQUIRED_SCOPES = "profile_nickname,account_email";
     private static final String CALLBACK_PATH = "/api/v1/auth/kakao/callback";
     private static final String APP_CALLBACK_PATH = "/api/v1/auth/kakao/app-callback";
 
@@ -97,7 +97,8 @@ public class KakaoOAuthClient implements KakaoOAuthClientPort {
         }
         return SocialUserInfo.kakao(
                 userInfo.id().toString(),
-                userInfo.nickname()
+                userInfo.nickname(),
+                userInfo.email()
         );
     }
 

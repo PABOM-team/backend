@@ -55,8 +55,7 @@ class KakaoOAuthClientTest {
                 .contains("client_id=client-id")
                 .contains("redirect_uri=https://dev.pabom.app/api/v1/auth/kakao/callback")
                 .contains("response_type=code")
-                .contains("scope=profile_nickname")
-                .doesNotContain("account_email")
+                .contains("scope=profile_nickname,account_email")
                 .contains("state=state-value");
     }
 
@@ -116,7 +115,8 @@ class KakaoOAuthClientTest {
                         {
                           "id": 123456,
                           "kakao_account": {
-                            "profile": { "nickname": "파봄" }
+                            "profile": { "nickname": "파봄" },
+                            "email": "user@example.com"
                           }
                         }
                         """,
@@ -127,6 +127,7 @@ class KakaoOAuthClientTest {
 
         assertThat(userInfo.providerId()).isEqualTo("123456");
         assertThat(userInfo.nickname()).isEqualTo("파봄");
+        assertThat(userInfo.email()).isEqualTo("user@example.com");
         server.verify();
     }
 
@@ -169,7 +170,8 @@ class KakaoOAuthClientTest {
                         {
                           "id": 123456,
                           "kakao_account": {
-                            "profile": { "nickname": "파봄" }
+                            "profile": { "nickname": "파봄" },
+                            "email": "user@example.com"
                           }
                         }
                         """,
@@ -181,6 +183,7 @@ class KakaoOAuthClientTest {
         assertThat(userInfo.provider().name()).isEqualTo("KAKAO");
         assertThat(userInfo.providerId()).isEqualTo("123456");
         assertThat(userInfo.nickname()).isEqualTo("파봄");
+        assertThat(userInfo.email()).isEqualTo("user@example.com");
         server.verify();
     }
 

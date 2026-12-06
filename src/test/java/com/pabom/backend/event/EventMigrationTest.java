@@ -33,6 +33,10 @@ class EventMigrationTest {
         var after = jdbc.queryForList("SELECT * FROM users ORDER BY id");
         assertThat(after).extracting(row -> row.remove("account_type"))
                 .containsExactly("TEAM", "DEMO", "GENERAL", "GENERAL", "EVAL", "TESTER_NONKEEPER");
+        assertThat(after).allSatisfy(row -> {
+            assertThat(row).containsEntry("email", null);
+            row.remove("email");
+        });
         assertThat(after).containsExactlyElementsOf(before);
         jdbc.update("""
                 INSERT INTO users (provider, provider_id, status, created_at, updated_at)

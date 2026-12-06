@@ -46,7 +46,8 @@ public class GoogleOAuthService implements OAuthService {
         return new OAuthLoginResult(
                 userInfo.provider(),
                 userInfo.providerId(),
-                userInfo.nickname()
+                userInfo.nickname(),
+                userInfo.email()
         );
     }
 
@@ -60,7 +61,8 @@ public class GoogleOAuthService implements OAuthService {
         return new OAuthLoginResult(
                 userInfo.provider(),
                 userInfo.providerId(),
-                userInfo.nickname()
+                userInfo.nickname(),
+                userInfo.email()
         );
     }
 

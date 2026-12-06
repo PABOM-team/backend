@@ -244,7 +244,7 @@ class OAuthControllerTest {
     void usesOnlyGoogleStateCookieForGoogleCallback() throws Exception {
         given(googleOAuthService.login(argThat(command ->
                 "google-state".equals(command.expectedState())
-        ))).willReturn(new OAuthLoginResult(OAuthProvider.GOOGLE, "123456", "파봄"));
+        ))).willReturn(new OAuthLoginResult(OAuthProvider.GOOGLE, "123456", "파봄", "user@example.com"));
         User user = mock(User.class);
         given(user.getId()).willReturn(101L);
         given(user.getNickname()).willReturn("파봄");
@@ -278,7 +278,7 @@ class OAuthControllerTest {
 
     @Test
     void setsRefreshCookieOnlyForActiveUser() throws Exception {
-        OAuthLoginResult socialLogin = new OAuthLoginResult(OAuthProvider.GOOGLE, "123456", "파봄");
+        OAuthLoginResult socialLogin = new OAuthLoginResult(OAuthProvider.GOOGLE, "123456", "파봄", "user@example.com");
         given(googleOAuthService.login(argThat(command -> true))).willReturn(socialLogin);
         User user = mock(User.class);
         given(user.getId()).willReturn(101L);
@@ -343,7 +343,7 @@ class OAuthControllerTest {
 
     @Test
     void kakaoTokenLoginReturnsEnvelopedCallbackResponseAndSetsRefreshCookieForActiveUser() throws Exception {
-        OAuthLoginResult socialLogin = new OAuthLoginResult(OAuthProvider.KAKAO, "123456", "파봄");
+        OAuthLoginResult socialLogin = new OAuthLoginResult(OAuthProvider.KAKAO, "123456", "파봄", "user@example.com");
         given(kakaoOAuthService.loginWithToken(argThat(command ->
                 "sdk-access-token".equals(command.accessToken())
         ))).willReturn(socialLogin);
@@ -385,7 +385,7 @@ class OAuthControllerTest {
 
     @Test
     void googleTokenLoginReturnsSignupResponseWithoutCookies() throws Exception {
-        OAuthLoginResult socialLogin = new OAuthLoginResult(OAuthProvider.GOOGLE, "123456", "파봄");
+        OAuthLoginResult socialLogin = new OAuthLoginResult(OAuthProvider.GOOGLE, "123456", "파봄", "user@example.com");
         given(googleOAuthService.loginWithToken(argThat(command ->
                 "sdk-id-token".equals(command.idToken())
         ))).willReturn(socialLogin);

@@ -5,8 +5,10 @@ import com.pabom.backend.auth.application.port.ServiceTokenPort.IssuedToken;
 import com.pabom.backend.auth.application.port.ServiceTokenPort;
 import com.pabom.backend.auth.application.result.OAuthLoginCompletionResult;
 import com.pabom.backend.auth.application.result.OAuthLoginResult;
+import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.event.application.service.ServerEventRecorder;
 import com.pabom.backend.event.domain.type.EventType;
+import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.user.application.service.TemporaryNicknameGenerator;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.entity.RefreshToken;
@@ -48,12 +50,14 @@ public class OAuthLoginCompletionService {
 
     @Transactional
     public OAuthLoginCompletionResult complete(OAuthLoginResult socialLogin) {
+        if (socialLogin.email() == null || socialLogin.email().isBlank()) {
+            throw new BusinessException(AuthErrorCode.SOCIAL_EMAIL_REQUIRED);
+        }
+
         Instant loginAt = clock.instant();
         UserLookup lookup = findOrCreateUser(socialLogin, loginAt);
-        User user = lookup.user();
-
-        user.recordLogin(loginAt);
-        userRepository.save(user);
+        lookup.user().recordLogin(socialLogin.email(), loginAt);
+        User user = userRepository.save(lookup.user());
         serverEvents.record(EventType.LOGIN_SUCCEEDED, user.getId(), loginAt,
                 Map.of("is_new_user", lookup.newUser()));
 
@@ -99,7 +103,7 @@ public class OAuthLoginCompletionService {
                             nickname,
                             loginAt
                     );
-                    return new UserLookup(userRepository.save(user), true);
+                    return new UserLookup(user, true);
                 });
     }
 

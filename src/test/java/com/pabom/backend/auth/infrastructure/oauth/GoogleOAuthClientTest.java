@@ -68,8 +68,7 @@ class GoogleOAuthClientTest {
                 .contains("client_id=client-id")
                 .contains("redirect_uri=https://dev.pabom.app/api/v1/auth/google/callback")
                 .contains("response_type=code")
-                .contains("scope=openid%20profile")
-                .doesNotContain("email")
+                .contains("scope=openid%20profile%20email")
                 .contains("state=state-value");
     }
 
@@ -128,7 +127,8 @@ class GoogleOAuthClientTest {
                         """
                         {
                           "sub": "123456",
-                          "name": "파봄"
+                          "name": "파봄",
+                          "email": "user@example.com"
                         }
                         """,
                         MediaType.APPLICATION_JSON
@@ -139,6 +139,7 @@ class GoogleOAuthClientTest {
         assertThat(userInfo.provider().name()).isEqualTo("GOOGLE");
         assertThat(userInfo.providerId()).isEqualTo("123456");
         assertThat(userInfo.nickname()).isEqualTo("파봄");
+        assertThat(userInfo.email()).isEqualTo("user@example.com");
         server.verify();
     }
 
@@ -175,6 +176,7 @@ class GoogleOAuthClientTest {
         assertThat(userInfo.provider().name()).isEqualTo("GOOGLE");
         assertThat(userInfo.providerId()).isEqualTo("123456");
         assertThat(userInfo.nickname()).isEqualTo("파봄");
+        assertThat(userInfo.email()).isEqualTo("user@example.com");
     }
 
     @Test
@@ -254,6 +256,7 @@ class GoogleOAuthClientTest {
                 .audience(audience)
                 .subject("123456")
                 .claim("name", "파봄")
+                .claim("email", "user@example.com")
                 .issueTime(Date.from(expiresAt.minusSeconds(3600)))
                 .expirationTime(Date.from(expiresAt))
                 .build();

@@ -9,6 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.pabom.backend.auth.application.result.OAuthLoginResult;
+import com.pabom.backend.auth.application.service.OAuthLoginCompletionService;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
 import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
 import com.pabom.backend.careguideline.application.result.*;
@@ -65,6 +67,7 @@ class RecordServiceIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired MockMvc mvc;
     @Autowired ServiceTokenProvider tokens;
+    @Autowired OAuthLoginCompletionService oauthLogin;
     @Autowired TransactionTemplate transactions;
     @Autowired PetCommandService petCommands;
     @Autowired RoutineActionService routineActions; @Autowired TodayQueryService todayService;
@@ -77,6 +80,30 @@ class RecordServiceIntegrationTest {
         other=users.saveAndFlush(User.pending(OAuthProvider.GOOGLE,"record-other","other",now));
         pet=pets.saveAndFlush(Pet.create(owner.getId(),UUID.randomUUID().toString(),1L,"리플",List.of(),null,null,null,null,Certainty.UNKNOWN,Sex.UNKNOWN,Certainty.UNKNOWN,null,now));
         jdbc.update("update care_items set min_value=null,max_value=null where code='WEIGHT'");
+    }
+
+    @Test
+    void reloginWithNewEmailPreservesUserAndRelatedData() {
+        Long userId = owner.getId();
+        File photo = photoFile(owner, FilePurpose.RECORD_PHOTO);
+        CareRecord record = recordWithPhoto("MEMO", clock.instant(), photo);
+        Long feedingId = items.findByCodeAndActiveTrue("FEEDING").orElseThrow().getId();
+        Routine routine = routines.saveAndFlush(Routine.active(pet.getId(), feedingId, 3, clock.instant()));
+
+        var login = oauthLogin.complete(new OAuthLoginResult(
+                OAuthProvider.GOOGLE, owner.getProviderId(), owner.getNickname(), "updated@example.com"));
+
+        assertThat(login.isNewUser()).isFalse();
+        assertThat(login.user().getId()).isEqualTo(userId);
+        assertThat(users.findById(userId).orElseThrow().getEmail()).isEqualTo("updated@example.com");
+        assertThat(pets.findById(pet.getId()).orElseThrow().getUserId()).isEqualTo(userId);
+        assertThat(records.findById(record.getId()).orElseThrow()).satisfies(saved -> {
+            assertThat(saved.getUserId()).isEqualTo(userId);
+            assertThat(saved.getPetId()).isEqualTo(pet.getId());
+            assertThat(saved.getPhotoFileId()).isEqualTo(photo.getId());
+        });
+        assertThat(files.findById(photo.getId()).orElseThrow().getOwnerId()).isEqualTo(userId);
+        assertThat(routines.findById(routine.getId()).orElseThrow().getPetId()).isEqualTo(pet.getId());
     }
 
     @ParameterizedTest

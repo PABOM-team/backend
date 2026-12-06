@@ -19,6 +19,7 @@ import com.pabom.backend.user.domain.type.UserStatus;
 import com.pabom.backend.user.infrastructure.persistence.RefreshTokenJpaRepository;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
 import com.pabom.backend.user.infrastructure.persistence.WithdrawalCleanupJobJpaRepository;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,13 +42,17 @@ class WithdrawalAndRejoinIntegrationTest {
     @Autowired WithdrawalCleanupJobJpaRepository cleanupJobs;
     @Autowired ServiceTokenProvider tokens;
     @Autowired Clock clock;
+    @Autowired EntityManager entityManager;
 
     @ParameterizedTest
     @EnumSource(OAuthProvider.class)
     void withdrawsPabomAccountAndRejoinsAsEntirelyNewUser(OAuthProvider provider) {
         Instant now = clock.instant();
         String providerId = provider.name().toLowerCase() + "-rejoin";
-        User original = User.pending(provider, providerId, "기존 닉네임", now);
+        String email = "rejoin@example.com";
+        User original = loginService.complete(
+                new OAuthLoginResult(provider, providerId, "기존 닉네임", email)).user();
+        assertThat(original.getEmail()).isEqualTo(email);
         original.activate(now);
         original = users.saveAndFlush(original);
         agreements.save(new UserAgreement(
@@ -58,12 +63,15 @@ class WithdrawalAndRejoinIntegrationTest {
                 issued.issuedAt(), issued.expiresAt()));
 
         withdrawalService.withdraw(original.getId());
+        entityManager.flush();
+        entityManager.clear();
 
         User withdrawn = users.findById(original.getId()).orElseThrow();
         assertThat(withdrawn.getStatus()).isEqualTo(UserStatus.WITHDRAWN);
         assertThat(withdrawn.getProvider()).isEqualTo(provider);
         assertThat(withdrawn.getProviderId()).isNull();
         assertThat(withdrawn.getNickname()).isNull();
+        assertThat(withdrawn.getEmail()).isNull();
         assertThat(withdrawn.getLastLoginAt()).isNull();
         assertThat(withdrawn.getWithdrawnAt()).isNotNull();
         assertThat(refreshTokens.findAll())
@@ -72,10 +80,11 @@ class WithdrawalAndRejoinIntegrationTest {
                 .extracting(job -> job.getStatus()).isEqualTo(CleanupJobStatus.PENDING);
 
         OAuthLoginCompletionResult rejoined = loginService.complete(
-                new OAuthLoginResult(provider, providerId, "신규 닉네임"));
+                new OAuthLoginResult(provider, providerId, "신규 닉네임", email));
 
         assertThat(rejoined.isNewUser()).isTrue();
         assertThat(rejoined.user().getId()).isNotEqualTo(original.getId());
+        assertThat(rejoined.user().getEmail()).isEqualTo(email);
         assertThat(rejoined.user().getStatus()).isEqualTo(UserStatus.PENDING_TERMS);
         assertThat(rejoined.user().getRole()).isEqualTo(UserRole.USER);
         assertThat(agreements.findAllByUserIdOrderByAgreedAtDesc(rejoined.user().getId())).isEmpty();
