@@ -41,6 +41,9 @@ public class User {
     @Column(length = 100)
     private String nickname;
 
+    @Column(length = 254)
+    private String email;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private UserStatus status;
@@ -98,7 +101,8 @@ public class User {
         return new User(provider, providerId, nickname, loginAt);
     }
 
-    public void recordLogin(Instant loginAt) {
+    public void recordLogin(String email, Instant loginAt) {
+        this.email = email;
         this.lastLoginAt = loginAt;
         this.updatedAt = loginAt;
     }
@@ -116,6 +120,7 @@ public class User {
         this.status = UserStatus.WITHDRAWN;
         this.providerId = null;
         this.nickname = null;
+        this.email = null;
         this.lastLoginAt = null;
         this.withdrawnAt = withdrawnAt;
         this.updatedAt = withdrawnAt;
@@ -135,6 +140,10 @@ public class User {
 
     public String getNickname() {
         return nickname;
+    }
+
+    public String getEmail() {
+        return email;
     }
 
     public UserStatus getStatus() {

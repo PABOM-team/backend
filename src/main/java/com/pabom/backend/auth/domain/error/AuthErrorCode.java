@@ -33,6 +33,11 @@ public enum AuthErrorCode implements BaseErrorCode {
             "INVALID_SOCIAL_TOKEN",
             "유효하지 않은 소셜 토큰입니다."
     ),
+    SOCIAL_EMAIL_REQUIRED(
+            HttpStatus.BAD_REQUEST,
+            "SOCIAL_EMAIL_REQUIRED",
+            "소셜 로그인에 이메일 제공이 필요합니다."
+    ),
     INVALID_TOKEN(
             HttpStatus.UNAUTHORIZED,
             "INVALID_TOKEN",

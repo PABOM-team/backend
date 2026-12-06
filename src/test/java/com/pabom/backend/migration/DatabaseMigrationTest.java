@@ -3,11 +3,13 @@ package com.pabom.backend.migration;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.ActiveProfiles;
 
 @SpringBootTest(properties = {
@@ -31,6 +33,37 @@ class DatabaseMigrationTest {
 
     @Autowired
     private Flyway flyway;
+
+    @Test
+    void addsNullableEmailToExistingActiveAndWithdrawnUsers() {
+        var dataSource = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        Flyway.configure().dataSource(dataSource).target("20261205000100").load().migrate();
+        var jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("""
+                INSERT INTO users (id, provider, provider_id, nickname, status, created_at, updated_at, withdrawn_at)
+                VALUES (901, 'KAKAO', 'legacy-owner', 'owner', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL),
+                       (902, 'GOOGLE', NULL, NULL, 'WITHDRAWN', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("""
+                INSERT INTO user_agreements (user_id, agreement_type, version, agreed, agreed_at)
+                VALUES (901, 'TERMS', '1.0', TRUE, CURRENT_TIMESTAMP)
+                """);
+
+        var upgrade = Flyway.configure().dataSource(dataSource).load();
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
+        upgrade.validate();
+
+        assertThat(jdbc.queryForList("SELECT id FROM users ORDER BY id", Long.class))
+                .containsExactly(901L, 902L);
+        assertThat(jdbc.queryForList("SELECT email FROM users ORDER BY id", String.class))
+                .containsExactly(null, null);
+        assertThat(jdbc.queryForList("SELECT status FROM users ORDER BY id", String.class))
+                .containsExactly("ACTIVE", "WITHDRAWN");
+        assertThat(jdbc.queryForObject("SELECT provider_id FROM users WHERE id = 901", String.class))
+                .isEqualTo("legacy-owner");
+        assertThat(jdbc.queryForObject("SELECT user_id FROM user_agreements", Long.class)).isEqualTo(901L);
+    }
 
     @Test
     void appliesAllMigrationsToAnEmptyDatabase() {

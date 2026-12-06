@@ -16,6 +16,10 @@ import org.springframework.test.web.servlet.MockMvc;
 @ActiveProfiles("test")
 class AuthSwaggerTest {
 
+    private static final String CALLBACK = "$.paths['/api/v1/auth/{provider}/callback'].get";
+    private static final String EMAIL_ERROR_EXAMPLE =
+            ".responses['400'].content['application/json'].examples.SOCIAL_EMAIL_REQUIRED.value";
+
     private static final String TOKEN_LOGIN = "$.paths['/api/v1/auth/{provider}/token'].post";
 
     private static final String LOGIN_URL = "$.paths['/api/v1/auth/{provider}/login-url'].get";
@@ -38,6 +42,16 @@ class AuthSwaggerTest {
                         + ".REDIRECT_URI_NOT_ALLOWED.value.error.code").value("REDIRECT_URI_NOT_ALLOWED"))
                 .andExpect(jsonPath(APP_CALLBACK + ".responses['400'].content['application/json'].examples"
                         + ".UNSUPPORTED_OAUTH_PROVIDER.value.error.code").value("UNSUPPORTED_OAUTH_PROVIDER"));
+    }
+
+    @Test
+    void documentsRequiredSocialEmailInBothLoginFlows() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(CALLBACK + EMAIL_ERROR_EXAMPLE + ".error.code").value("SOCIAL_EMAIL_REQUIRED"))
+                .andExpect(jsonPath(CALLBACK + EMAIL_ERROR_EXAMPLE + ".meta.path").value("/api/v1/auth/google/callback"))
+                .andExpect(jsonPath(TOKEN_LOGIN + EMAIL_ERROR_EXAMPLE + ".error.code").value("SOCIAL_EMAIL_REQUIRED"))
+                .andExpect(jsonPath(TOKEN_LOGIN + EMAIL_ERROR_EXAMPLE + ".meta.path").value("/api/v1/auth/kakao/token"));
     }
 
     @Test

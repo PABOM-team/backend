@@ -63,7 +63,7 @@ class GoogleOAuthServiceTest {
     void exchangesCodeWithAppRedirectUriWhenStateIsAppState() {
         String appState = OAuthState.app("pabom-dev://auth/callback/google").value();
         given(googleOAuthClient.authenticate("authorization-code", OAuthClientType.APP))
-                .willReturn(SocialUserInfo.google("123456", "파봄"));
+                .willReturn(SocialUserInfo.google("123456", "파봄", "user@example.com"));
 
         OAuthLoginResult result = googleOAuthService.login(
                 new OAuthCallbackCommand("authorization-code", appState, appState)
@@ -75,7 +75,7 @@ class GoogleOAuthServiceTest {
     @Test
     void returnsGoogleUserInfoWhenStateMatches() {
         given(googleOAuthClient.authenticate("authorization-code", OAuthClientType.WEB))
-                .willReturn(SocialUserInfo.google("123456", "파봄"));
+                .willReturn(SocialUserInfo.google("123456", "파봄", "user@example.com"));
 
         OAuthLoginResult result = googleOAuthService.login(
                 new OAuthCallbackCommand("authorization-code", "state", "state")
@@ -84,6 +84,7 @@ class GoogleOAuthServiceTest {
         assertThat(result.provider().name()).isEqualTo("GOOGLE");
         assertThat(result.providerId()).isEqualTo("123456");
         assertThat(result.nickname()).isEqualTo("파봄");
+        assertThat(result.email()).isEqualTo("user@example.com");
     }
 
     @Test
@@ -104,13 +105,14 @@ class GoogleOAuthServiceTest {
     @Test
     void returnsGoogleUserInfoForSdkToken() {
         given(googleOAuthClient.authenticateWithIdToken("sdk-id-token"))
-                .willReturn(SocialUserInfo.google("123456", "파봄"));
+                .willReturn(SocialUserInfo.google("123456", "파봄", "user@example.com"));
 
         OAuthLoginResult result = googleOAuthService.loginWithToken(new OAuthTokenLoginCommand(null, "sdk-id-token"));
 
         assertThat(result.provider().name()).isEqualTo("GOOGLE");
         assertThat(result.providerId()).isEqualTo("123456");
         assertThat(result.nickname()).isEqualTo("파봄");
+        assertThat(result.email()).isEqualTo("user@example.com");
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.pabom.backend.auth.domain.model.OAuthProvider;
 public record OAuthLoginResult(
         OAuthProvider provider,
         String providerId,
-        String nickname
+        String nickname,
+        String email
 ) {
 }

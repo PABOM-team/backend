@@ -40,7 +40,7 @@ public class GoogleOAuthClient implements GoogleOAuthClientPort {
     private static final String AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     private static final String TOKEN_URL = "https://oauth2.googleapis.com/token";
     private static final String USER_INFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
-    private static final String REQUIRED_SCOPES = "openid profile";
+    private static final String REQUIRED_SCOPES = "openid profile email";
     private static final String CALLBACK_PATH = "/api/v1/auth/google/callback";
     private static final String APP_CALLBACK_PATH = "/api/v1/auth/google/app-callback";
     private static final String JWK_SET_URL = "https://www.googleapis.com/oauth2/v3/certs";
@@ -82,7 +82,7 @@ public class GoogleOAuthClient implements GoogleOAuthClientPort {
             if (userInfo == null || !StringUtils.hasText(userInfo.sub())) {
                 throw new InvalidSocialUserInfoException("구글 회원 식별자가 없습니다.");
             }
-            return SocialUserInfo.google(userInfo.sub(), userInfo.name());
+            return SocialUserInfo.google(userInfo.sub(), userInfo.name(), userInfo.email());
         } catch (BusinessException exception) {
             throw exception;
         } catch (RuntimeException exception) {
@@ -100,7 +100,11 @@ public class GoogleOAuthClient implements GoogleOAuthClientPort {
             if (!StringUtils.hasText(jwt.getSubject())) {
                 throw new BusinessException(AuthErrorCode.INVALID_SOCIAL_TOKEN);
             }
-            return SocialUserInfo.google(jwt.getSubject(), jwt.getClaimAsString("name"));
+            return SocialUserInfo.google(
+                    jwt.getSubject(),
+                    jwt.getClaimAsString("name"),
+                    jwt.getClaimAsString("email")
+            );
         } catch (BadJwtException exception) {
             throw new BusinessException(AuthErrorCode.INVALID_SOCIAL_TOKEN, exception);
         } catch (JwtException exception) {

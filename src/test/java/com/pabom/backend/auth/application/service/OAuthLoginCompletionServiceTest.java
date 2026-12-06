@@ -16,8 +16,12 @@ import com.pabom.backend.user.domain.type.UserRole;
 import com.pabom.backend.user.domain.type.UserStatus;
 import com.pabom.backend.user.infrastructure.persistence.RefreshTokenJpaRepository;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
+import jakarta.persistence.EntityManager;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -43,10 +47,14 @@ class OAuthLoginCompletionServiceTest {
     @Autowired
     private ServiceTokenProvider tokenProvider;
 
-    @Test
-    void createsPendingUserWithTemporaryNicknameAndIssuesOnlySignupToken() {
+    @Autowired
+    private EntityManager entityManager;
+
+    @ParameterizedTest
+    @EnumSource(OAuthProvider.class)
+    void createsPendingUserWithEmailAndTemporaryNicknameAndIssuesOnlySignupToken(OAuthProvider provider) {
         OAuthLoginCompletionResult result = service.complete(
-                new OAuthLoginResult(OAuthProvider.KAKAO, "provider-id", null)
+                new OAuthLoginResult(provider, "provider-id", null, "new@example.com")
         );
 
         assertThat(result.tokenType())
@@ -56,8 +64,11 @@ class OAuthLoginCompletionServiceTest {
         assertThat(result.refreshToken()).isNull();
         assertThat(result.user().getStatus()).isEqualTo(UserStatus.PENDING_TERMS);
         assertThat(result.user().getRole()).isEqualTo(UserRole.USER);
-        assertThat(userRepository.findById(result.user().getId()).orElseThrow().getAccountType())
-                .isEqualTo(AccountType.GENERAL);
+        entityManager.flush();
+        entityManager.clear();
+        User saved = userRepository.findById(result.user().getId()).orElseThrow();
+        assertThat(saved.getAccountType()).isEqualTo(AccountType.GENERAL);
+        assertThat(saved.getEmail()).isEqualTo("new@example.com");
         assertThat(result.user().getNickname()).matches("파봄 사용자\\d{4}");
         assertThat(refreshTokenRepository.count()).isZero();
         assertThat(tokenProvider.validateAndGetUserId(result.token(), TokenType.SIGNUP))
@@ -71,6 +82,22 @@ class OAuthLoginCompletionServiceTest {
     }
 
     @Test
+    void keepsSocialAccountsWithTheSameEmailSeparate() {
+        String email = "shared@example.com";
+        var kakao = service.complete(new OAuthLoginResult(OAuthProvider.KAKAO, "first", null, email));
+        var google = service.complete(new OAuthLoginResult(OAuthProvider.GOOGLE, "first", null, email));
+        var otherKakao = service.complete(new OAuthLoginResult(OAuthProvider.KAKAO, "second", null, email));
+
+        assertThat(kakao.isNewUser() && google.isNewUser() && otherKakao.isNewUser()).isTrue();
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(userRepository.findAllById(List.of(
+                kakao.user().getId(), google.user().getId(), otherKakao.user().getId())))
+                .hasSize(3)
+                .allSatisfy(user -> assertThat(user.getEmail()).isEqualTo(email));
+    }
+
+    @Test
     void keepsExistingPendingUserProfileAndIssuesSignupTokenAgain() {
         User existing = User.pending(
                 OAuthProvider.GOOGLE,
@@ -81,12 +108,14 @@ class OAuthLoginCompletionServiceTest {
         userRepository.save(existing);
 
         OAuthLoginCompletionResult result = service.complete(
-                new OAuthLoginResult(OAuthProvider.GOOGLE, "provider-id", "변경 시도")
+                new OAuthLoginResult(OAuthProvider.GOOGLE, "provider-id", "변경 시도", "first@example.com")
         );
 
         assertThat(result.tokenType())
                 .isEqualTo(OAuthLoginCompletionResult.LoginTokenType.SIGNUP);
         assertThat(result.isNewUser()).isFalse();
+        assertThat(result.user().getId()).isEqualTo(existing.getId());
+        assertThat(result.user().getEmail()).isEqualTo("first@example.com");
         assertThat(result.user().getNickname()).isEqualTo("기존 닉네임");
         assertThat(result.user().getStatus()).isEqualTo(UserStatus.PENDING_TERMS);
         assertThat(result.user().getLastLoginAt())
@@ -95,18 +124,19 @@ class OAuthLoginCompletionServiceTest {
     }
 
     @Test
-    void issuesAccessAndHashedRefreshTokenForActiveUser() {
+    void updatesActiveUserEmailAndIssuesAccessAndHashedRefreshToken() {
         User active = User.pending(
                 OAuthProvider.KAKAO,
                 "provider-id",
                 "활성 회원",
                 Instant.parse("2026-01-01T00:00:00Z")
         );
+        active.recordLogin("old@example.com", active.getLastLoginAt());
         active.activate(Instant.parse("2026-01-02T00:00:00Z"));
         userRepository.save(active);
 
         OAuthLoginCompletionResult result = service.complete(
-                new OAuthLoginResult(OAuthProvider.KAKAO, "provider-id", "변경 시도")
+                new OAuthLoginResult(OAuthProvider.KAKAO, "provider-id", "변경 시도", "updated@example.com")
         );
 
         assertThat(result.tokenType())
@@ -116,6 +146,11 @@ class OAuthLoginCompletionServiceTest {
         assertThat(result.refreshToken()).isNotBlank();
         assertThat(tokenProvider.validateAndGetUserId(result.token(), TokenType.ACCESS))
                 .isEqualTo(active.getId());
+
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(userRepository.findById(active.getId()).orElseThrow().getEmail())
+                .isEqualTo("updated@example.com");
 
         RefreshToken savedToken = refreshTokenRepository.findAll().getFirst();
         assertThat(savedToken.getTokenHash()).hasSize(64);

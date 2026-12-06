@@ -26,6 +26,7 @@ public interface AuthControllerDocs {
             summary = "OAuth 로그인 URL 발급",
             description = """
                     provider에 해당하는 로그인 URL과 CSRF 방지용 state 쿠키를 발급합니다.
+                    카카오는 account_email, Google은 email 동의를 요청합니다.
                     - 웹: redirect_uri 없이 호출합니다. Provider는 웹 Redirect URI(.../{provider}/callback)로 돌아갑니다.
                     - 앱: redirect_uri에 앱 주소(예: pabom://auth/callback/kakao)를 넘깁니다. 서버 허용 목록(AUTH_APP_REDIRECT_URIS)과 정확히 일치해야 하며,
                       Provider는 백엔드 app-callback으로 돌아간 뒤 앱 주소로 302 이동합니다. 이후 앱이 OAuth Callback API를 code·state로 호출합니다.
@@ -65,7 +66,10 @@ public interface AuthControllerDocs {
 
     @Operation(
             summary = "OAuth Callback",
-            description = "OAuth 인증 후 PENDING_TERMS에는 Signup Token을, ACTIVE에는 Access/Refresh Token을 발급합니다."
+            description = """
+                    OAuth 인증 후 제공자가 반환한 이메일을 필수로 저장하거나 갱신합니다.
+                    PENDING_TERMS에는 Signup Token을, ACTIVE에는 Access/Refresh Token을 발급합니다.
+                    """
     )
     @ApiResponses({
             @ApiResponse(
@@ -81,10 +85,14 @@ public interface AuthControllerDocs {
             ),
             @ApiResponse(
                     responseCode = "400",
-                    description = "VALIDATION_FAILED, KAKAO_CODE_INVALID, GOOGLE_CODE_INVALID",
+                    description = "VALIDATION_FAILED, KAKAO_CODE_INVALID, GOOGLE_CODE_INVALID, SOCIAL_EMAIL_REQUIRED: 소셜 이메일 누락 또는 공백",
                     content = @Content(
                             mediaType = "application/json",
-                            examples = @ExampleObject(name = "유효하지 않은 인가 코드", value = OAUTH_CODE_INVALID_EXAMPLE)
+                            schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
+                            examples = {
+                                    @ExampleObject(name = "유효하지 않은 인가 코드", value = OAUTH_CODE_INVALID_EXAMPLE),
+                                    @ExampleObject(name = "SOCIAL_EMAIL_REQUIRED", value = CALLBACK_SOCIAL_EMAIL_REQUIRED)
+                            }
                     )
             ),
             @ApiResponse(
@@ -167,6 +175,8 @@ public interface AuthControllerDocs {
                     모바일 앱이 카카오 SDK / Google Sign-In SDK로 받은 토큰을 검증하고 로그인을 완료합니다. 인증 헤더는 필요하지 않습니다.
                     - kakao: Body의 accessToken이 필수이며, 카카오 토큰 정보의 app_id가 서버 설정(KAKAO_APP_ID)과 일치해야 합니다.
                     - google: Body의 idToken이 필수이며, Google 공개키 서명, iss(accounts.google.com), aud(서버의 Google Client ID), 만료 시간을 검증합니다.
+                    카카오 사용자 정보 또는 Google ID Token에 이메일이 있어야 합니다.
+                    앱에서 카카오 account_email 또는 Google email 권한을 요청하세요.
                     응답은 공통 응답 구조이며 success.data는 OAuth Callback 응답과 같습니다.
                     PENDING_TERMS 사용자는 Signup Token을, ACTIVE 사용자는 Access Token과 HttpOnly 쿠키 pabom_rt를 받습니다.
                     """,
@@ -202,13 +212,14 @@ public interface AuthControllerDocs {
             ),
             @ApiResponse(
                     responseCode = "400",
-                    description = "VALIDATION_FAILED: Body 누락 또는 provider에 필요한 토큰 누락·공백, UNSUPPORTED_OAUTH_PROVIDER: 지원하지 않는 provider",
+                    description = "VALIDATION_FAILED: Body 누락 또는 provider에 필요한 토큰 누락·공백, UNSUPPORTED_OAUTH_PROVIDER: 지원하지 않는 provider, SOCIAL_EMAIL_REQUIRED: 소셜 이메일 누락 또는 공백",
                     content = @Content(
                             mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
                             examples = {
                                     @ExampleObject(name = "VALIDATION_FAILED", value = TOKEN_LOGIN_VALIDATION_FAILED),
-                                    @ExampleObject(name = "UNSUPPORTED_OAUTH_PROVIDER", value = TOKEN_LOGIN_UNSUPPORTED_PROVIDER)
+                                    @ExampleObject(name = "UNSUPPORTED_OAUTH_PROVIDER", value = TOKEN_LOGIN_UNSUPPORTED_PROVIDER),
+                                    @ExampleObject(name = "SOCIAL_EMAIL_REQUIRED", value = TOKEN_LOGIN_SOCIAL_EMAIL_REQUIRED)
                             }
                     )
             ),
@@ -338,7 +349,7 @@ public interface AuthControllerDocs {
               "resultType": "SUCCESS",
               "success": {
                 "data": {
-                  "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth?client_id=...&state=..."
+                  "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth?client_id=...&scope=openid%20profile%20email&state=..."
                 }
               },
               "error": null,
@@ -493,6 +504,14 @@ public interface AuthControllerDocs {
 
     String TOKEN_LOGIN_UNSUPPORTED_PROVIDER = """
             {"resultType":"FAIL","success":null,"error":{"code":"UNSUPPORTED_OAUTH_PROVIDER","message":"지원하지 않는 OAuth 제공자입니다.","details":null},"meta":{"timestamp":"2026-10-19T05:00:00","path":"/api/v1/auth/naver/token"}}
+            """;
+
+    String CALLBACK_SOCIAL_EMAIL_REQUIRED = """
+            {"resultType":"FAIL","success":null,"error":{"code":"SOCIAL_EMAIL_REQUIRED","message":"소셜 로그인에 이메일 제공이 필요합니다.","details":null},"meta":{"timestamp":"2026-10-19T05:00:00","path":"/api/v1/auth/google/callback"}}
+            """;
+
+    String TOKEN_LOGIN_SOCIAL_EMAIL_REQUIRED = """
+            {"resultType":"FAIL","success":null,"error":{"code":"SOCIAL_EMAIL_REQUIRED","message":"소셜 로그인에 이메일 제공이 필요합니다.","details":null},"meta":{"timestamp":"2026-10-19T05:00:00","path":"/api/v1/auth/kakao/token"}}
             """;
 
     String TOKEN_LOGIN_INVALID_SOCIAL_TOKEN = """

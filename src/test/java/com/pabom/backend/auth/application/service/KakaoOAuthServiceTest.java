@@ -63,7 +63,7 @@ class KakaoOAuthServiceTest {
     void exchangesCodeWithAppRedirectUriWhenStateIsAppState() {
         String appState = OAuthState.app("pabom-dev://auth/callback/kakao").value();
         given(kakaoOAuthClient.authenticate("authorization-code", OAuthClientType.APP))
-                .willReturn(SocialUserInfo.kakao("123456", "파봄"));
+                .willReturn(SocialUserInfo.kakao("123456", "파봄", "user@example.com"));
 
         OAuthLoginResult result = kakaoOAuthService.login(
                 new OAuthCallbackCommand("authorization-code", appState, appState)
@@ -75,7 +75,7 @@ class KakaoOAuthServiceTest {
     @Test
     void returnsKakaoUserInfoWhenStateMatches() {
         given(kakaoOAuthClient.authenticate("authorization-code", OAuthClientType.WEB))
-                .willReturn(SocialUserInfo.kakao("123456", "파봄"));
+                .willReturn(SocialUserInfo.kakao("123456", "파봄", "user@example.com"));
 
         OAuthLoginResult result = kakaoOAuthService.login(
                 new OAuthCallbackCommand("authorization-code", "state", "state")
@@ -84,6 +84,7 @@ class KakaoOAuthServiceTest {
         assertThat(result.provider().name()).isEqualTo("KAKAO");
         assertThat(result.providerId()).isEqualTo("123456");
         assertThat(result.nickname()).isEqualTo("파봄");
+        assertThat(result.email()).isEqualTo("user@example.com");
     }
 
     @Test
@@ -104,13 +105,14 @@ class KakaoOAuthServiceTest {
     @Test
     void returnsKakaoUserInfoForSdkToken() {
         given(kakaoOAuthClient.authenticateWithAccessToken("sdk-access-token"))
-                .willReturn(SocialUserInfo.kakao("123456", "파봄"));
+                .willReturn(SocialUserInfo.kakao("123456", "파봄", "user@example.com"));
 
         OAuthLoginResult result = kakaoOAuthService.loginWithToken(new OAuthTokenLoginCommand("sdk-access-token", null));
 
         assertThat(result.provider().name()).isEqualTo("KAKAO");
         assertThat(result.providerId()).isEqualTo("123456");
         assertThat(result.nickname()).isEqualTo("파봄");
+        assertThat(result.email()).isEqualTo("user@example.com");
     }
 
     @Test
