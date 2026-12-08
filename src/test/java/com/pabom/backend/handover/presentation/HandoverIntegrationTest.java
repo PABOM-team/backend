@@ -448,20 +448,55 @@ class HandoverIntegrationTest {
     }
 
     @Test
-    void openApiDocumentsExamplesAndPublicPreviewIsRateLimited() throws Exception {
-        JsonNode docs = json.readTree(mvc.perform(get("/v3/api-docs/Handover")).andExpect(status().isOk())
+    void openApiDocumentsExistingApisAndHandoverExamplesTogether() throws Exception {
+        mvc.perform(get("/v3/api-docs/swagger-config")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.url").value("/v3/api-docs"))
+                .andExpect(jsonPath("$.urls").doesNotHaveJsonPath());
+
+        JsonNode docs = json.readTree(mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsByteArray());
-        assertThat(docs.path("paths").size()).isEqualTo(3);
-        var create = docs.path("paths").path(BASE).path("post");
+        var paths = docs.path("paths");
+        assertThat(paths.path("/api/v1/auth/{provider}/login-url").has("get")).isTrue();
+        assertThat(paths.path("/api/v1/pets").has("post")).isTrue();
+        assertThat(paths.path("/api/v1/records").has("get")).isTrue();
+        assertThat(paths.path("/api/v1/users/me").has("get")).isTrue();
+        var collection = paths.path(BASE);
+        var card = paths.path(BASE + "/{code}");
+        var create = collection.path("post");
+        var list = collection.path("get");
+        var preview = card.path("get");
+        var revoke = card.path("delete");
+        var accept = paths.path(BASE + "/{code}/accept").path("post");
+        for (var operation : List.of(create, list, preview, revoke, accept)) {
+            assertThat(operation.at("/tags/0").asText()).isEqualTo("Handover");
+        }
+        assertThat(preview.at("/security/0").isObject()).isTrue();
+        assertThat(preview.at("/security/0").isEmpty()).isTrue();
+        assertThat(preview.at("/security/1/Authorization").isArray()).isTrue();
+        assertThat(create.at("/responses/201/content/application~1json/schema/$ref").asText())
+                .startsWith("#/components/schemas/");
         assertThat(create.at("/requestBody/content/application~1json/examples/요청/value/consentAgreed").asBoolean()).isTrue();
         assertThat(create.path("description").asText()).contains("KST 기준 과거", "400 VALIDATION_FAILED", "7일");
+        assertThat(create.at("/responses/201/content/application~1json/examples/카드 생성/value/success/data/status").asText())
+                .isEqualTo("ACTIVE");
         assertThat(create.at("/responses/400/content/application~1json/examples/VALIDATION_FAILED/value/error/code").asText())
                 .isEqualTo("VALIDATION_FAILED");
         assertThat(create.at("/responses/400/content/application~1json/examples/HANDOVER_RECORD_REQUIRED/value/error/code").asText())
                 .isEqualTo("HANDOVER_RECORD_REQUIRED");
-        var preview = docs.path("paths").path(BASE + "/{code}").path("get");
+        assertThat(accept.at("/requestBody/content/application~1json/examples/요청/value/importRoutines").asBoolean()).isTrue();
+        assertThat(accept.at("/responses/201/content/application~1json/examples/체크리스트 가져오기/value/success/data/pet/registrationSource").asText())
+                .isEqualTo("HANDOVER");
+        assertThat(accept.at("/responses/409/content/application~1json/examples/HANDOVER_ALREADY_ACCEPTED/value/error/code").asText())
+                .isEqualTo("HANDOVER_ALREADY_ACCEPTED");
         assertThat(preview.at("/responses/200/content/application~1json/examples/만료/value/success/data").has("pet")).isFalse();
         assertThat(preview.at("/responses/200/content/application~1json/examples/공유 옵션 해제/value/success/data/photos").size()).isZero();
+        assertThat(list.at("/responses/200/content/application~1json/examples/빈 목록/value/success/data/items").isArray()).isTrue();
+        assertThat(revoke.at("/responses/200/content/application~1json/examples/취소 완료/value/success/data/status").asText())
+                .isEqualTo("REVOKED");
+    }
+
+    @Test
+    void publicPreviewIsRateLimited() throws Exception {
         for (int i = 0; i < 10; i++) preview("abcdefghijkl", null).andExpect(status().isNotFound());
         preview("abcdefghijkl", null).andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Cache-Control", "no-store")).andExpect(jsonPath("$.error.code").value("RATE_LIMITED"));
