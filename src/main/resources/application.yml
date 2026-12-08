@@ -13,6 +13,8 @@ spring:
     open-in-view: false
 
 app:
+  handover:
+    frontend-url: ${HANDOVER_FRONTEND_URL:http://localhost:3000}
   exports:
     hmac-secret: ${EXPORT_HMAC_SECRET:}
   auth:

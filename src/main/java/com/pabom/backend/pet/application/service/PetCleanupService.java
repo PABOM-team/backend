@@ -1,6 +1,7 @@
 package com.pabom.backend.pet.application.service;
 
 import com.pabom.backend.file.application.service.FileCleanupService;
+import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.pet.infrastructure.persistence.PetJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
@@ -26,6 +27,7 @@ public class PetCleanupService {
     private static final int BATCH_SIZE = 50;
 
     private final PetJpaRepository pets;
+    private final FileJpaRepository photoFiles;
     private final CareRecordJpaRepository records;
     private final CareRecordRevisionJpaRepository revisions;
     private final RoutineJpaRepository routines;
@@ -61,6 +63,7 @@ public class PetCleanupService {
             return Set.of();
         }
         Set<Long> files = new LinkedHashSet<>(records.findPhotoFileIdsByPetId(petId));
+        files.addAll(photoFiles.findAlbumFileIds(petId));
         if (pet.getPhotoFileId() != null) {
             files.add(pet.getPhotoFileId());
         }
@@ -76,6 +79,7 @@ public class PetCleanupService {
         records.deleteAllByPetId(petId);
         routines.deleteAllByPetId(petId);
         pets.deleteMorphLinksByPetId(petId);
+        photoFiles.detachAlbums(List.of(petId));
         pets.deleteByPetId(petId);
         fileCleanup.registerReleasedFiles(files);
         return files;

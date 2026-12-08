@@ -81,13 +81,21 @@ public class PetValidator {
     }
 
     public void validateHatchedAt(LocalDate hatchedAt) {
-        if (hatchedAt != null && hatchedAt.isAfter(LocalDate.now(clock))) {
+        validateHatchedAt(hatchedAt, LocalDate.now(clock));
+    }
+
+    public void validateHatchedAt(LocalDate hatchedAt, LocalDate today) {
+        if (hatchedAt != null && hatchedAt.isAfter(today)) {
             throw new BusinessException(PetErrorCode.HATCHED_AT_INVALID);
         }
     }
 
     public void validateAdoptedAt(LocalDate adoptedAt) {
-        if (adoptedAt != null && adoptedAt.isAfter(LocalDate.now(clock))) {
+        validateAdoptedAt(adoptedAt, LocalDate.now(clock));
+    }
+
+    public void validateAdoptedAt(LocalDate adoptedAt, LocalDate today) {
+        if (adoptedAt != null && adoptedAt.isAfter(today)) {
             throw new BusinessException(PetErrorCode.ADOPTED_AT_INVALID);
         }
     }

@@ -249,18 +249,31 @@ public class RecordService {
         return new RecordListResponse(page.stream().map(this::toListItem).toList(), next, lastFeeding);
     }
 
+    private static final String HANDOVER_ALBUM_KIND = "HANDOVER";
+    private static final String HANDOVER_ALBUM_LABEL = "인계받은 사진";
+    private static final Comparator<AlbumEntry> ALBUM_ORDER =
+            Comparator.comparing(AlbumEntry::occurredAt).thenComparing(AlbumEntry::id).reversed();
+
     @Transactional(readOnly = true)
     public PetPhotosResponse.Summary photosSummary(Long userId, Long petId) {
         photoUsage.requireActiveUser(userId);
         ownedPet(userId, petId);
-        var kinds = records.countAlbumKinds(userId, petId, true, List.of(0L)).stream()
+        List<File> imported = files.findAlbumFiles(userId, petId);
+        var kinds = new ArrayList<>(records.countAlbumKinds(userId, petId, true, List.of(0L)).stream()
                 .map(row -> new PetPhotosResponse.Kind(row.getKind(), row.getLabel(), row.getPhotoCount(), row.getPhotoCount()))
-                .toList();
+                .toList());
+        if (!imported.isEmpty()) {
+            kinds.add(new PetPhotosResponse.Kind(HANDOVER_ALBUM_KIND, HANDOVER_ALBUM_LABEL, imported.size(), imported.size()));
+            kinds.sort(Comparator.comparingLong(PetPhotosResponse.Kind::photoCount).reversed()
+                    .thenComparing(PetPhotosResponse.Kind::kind));
+        }
         long total = kinds.stream().mapToLong(PetPhotosResponse.Kind::photoCount).sum();
-        var recent = records.findAlbumPhotos(userId, petId, true, List.of(0L), null, null, false, PageRequest.of(0, 5))
-                .stream().map(row -> {
-                    var photo = photo(row.getRecord().getPhotoFileId(), row.getStorageKey());
-                    return new PetPhotosResponse.Recent(photo.fileId(), photo.url(), row.getRecord().getId());
+        var entries = records.findAlbumPhotos(userId, petId, true, List.of(0L), null, null, false,
+                PageRequest.of(0, 5)).stream().map(AlbumEntry::record);
+        var recent = java.util.stream.Stream.concat(entries, imported.stream().map(AlbumEntry::handover))
+                .sorted(ALBUM_ORDER).limit(5).map(row -> {
+                    var photo = photo(row.photoId(), row.storageKey());
+                    return new PetPhotosResponse.Recent(photo.fileId(), photo.url(), row.id());
                 }).toList();
         return new PetPhotosResponse.Summary(total, total, recent, kinds);
     }
@@ -268,38 +281,78 @@ public class RecordService {
     @Transactional(readOnly = true)
     public PetPhotosResponse photos(Long userId, Long petId, String kind, String cursor, int size, Long startItemId) {
         if (size < 1 || size > 50 || (startItemId != null
-                && (startItemId <= 0 || (cursor != null && !cursor.isBlank())))) {
+                && (startItemId == 0 || (cursor != null && !cursor.isBlank())))) {
             throw error(AuthErrorCode.VALIDATION_FAILED);
         }
         photoUsage.requireActiveUser(userId);
         ownedPet(userId, petId);
-        List<Long> resolved = resolveItemIds(kind, false);
-        boolean allItems = resolved.isEmpty();
-        List<Long> itemIds = allItems ? List.of(0L) : resolved;
+        boolean allKinds = kind == null || kind.isBlank();
+        List<String> kinds = allKinds ? List.of() : Arrays.stream(kind.split(",")).map(String::trim)
+                .filter(code -> !code.isEmpty()).map(code -> code.toUpperCase(Locale.ROOT)).distinct().toList();
+        if (!allKinds && kinds.isEmpty()) throw error(AuthErrorCode.VALIDATION_FAILED);
+        List<String> recordKinds = kinds.stream().filter(code -> !HANDOVER_ALBUM_KIND.equals(code)).toList();
+        List<Long> itemIds = recordKinds.isEmpty() ? List.of(0L) : resolveItemIds(String.join(",", recordKinds), false);
+        boolean includeRecords = allKinds || !recordKinds.isEmpty();
+        boolean includeImported = allKinds || kinds.contains(HANDOVER_ALBUM_KIND);
+        var imported = includeImported ? files.findAlbumFiles(userId, petId).stream().map(AlbumEntry::handover).toList()
+                : List.<AlbumEntry>of();
         Cursor boundary = cursor == null || cursor.isBlank() ? null : decodeCursor(cursor);
         if (startItemId != null) {
-            CareRecord anchor = records.findAlbumAnchor(userId, petId, allItems, itemIds, startItemId)
-                    .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
-            boundary = new Cursor(anchor.getOccurredAt(), anchor.getId());
+            if (startItemId < 0) {
+                var anchor = imported.stream().filter(row -> row.id().equals(startItemId)).findFirst()
+                        .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
+                boundary = new Cursor(anchor.occurredAt(), anchor.id());
+            } else {
+                if (!includeRecords) throw error(RecordErrorCode.RECORD_NOT_FOUND);
+                CareRecord anchor = records.findAlbumAnchor(userId, petId, allKinds, itemIds, startItemId)
+                        .orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
+                boundary = new Cursor(anchor.getOccurredAt(), anchor.getId());
+            }
         }
-        if (boundary != null && boundary.id() <= 0) {
-            throw error(AuthErrorCode.VALIDATION_FAILED);
+        if (boundary != null && boundary.id() == 0) throw error(AuthErrorCode.VALIDATION_FAILED);
+        var found = new ArrayList<AlbumEntry>();
+        if (includeRecords) {
+            records.findAlbumPhotos(userId, petId, allKinds, itemIds,
+                    boundary == null ? null : boundary.occurredAt(), boundary == null ? null : boundary.id(),
+                    startItemId != null, PageRequest.of(0, size + 1))
+                    .stream().map(AlbumEntry::record).forEach(found::add);
         }
-        var found = records.findAlbumPhotos(userId, petId, allItems, itemIds,
-                boundary == null ? null : boundary.occurredAt(), boundary == null ? null : boundary.id(),
-                startItemId != null, PageRequest.of(0, size + 1));
+        for (AlbumEntry entry : imported) {
+            if (boundary == null || entry.occurredAt().isBefore(boundary.occurredAt())
+                    || (entry.occurredAt().equals(boundary.occurredAt())
+                    && (entry.id() < boundary.id() || (startItemId != null && entry.id().longValue() == boundary.id())))) {
+                found.add(entry);
+            }
+        }
+        found.sort(ALBUM_ORDER);
         boolean hasNext = found.size() > size;
         var page = hasNext ? found.subList(0, size) : found;
-        var result = page.stream().map(row -> {
-            CareRecord record = row.getRecord();
-            CareItem item = row.getItem();
-            var signed = photo(record.getPhotoFileId(), row.getStorageKey());
+        var result = page.stream().map(entry -> {
+            var signed = photo(entry.photoId(), entry.storageKey());
             var photo = new PetPhotosResponse.Photo(signed.fileId(), signed.url(),
-                    knownDimension(row.getWidth()), knownDimension(row.getHeight()), 0);
-            return new PetPhotosResponse.Item(PetPhotosResponse.ItemType.RECORD, record.getId(),
-                    atKst(record.getOccurredAt()), item.getCode(), item.getName(), record.getMemo(), List.of(photo));
+                    knownDimension(entry.width()), knownDimension(entry.height()), 0);
+            boolean isRecord = entry.id() > 0;
+            return new PetPhotosResponse.Item(isRecord ? PetPhotosResponse.ItemType.RECORD : PetPhotosResponse.ItemType.HANDOVER,
+                    isRecord ? entry.id() : null, atKst(entry.occurredAt()), entry.kind(), entry.label(),
+                    entry.memo(), List.of(photo), isRecord ? null : entry.id());
         }).toList();
-        return new PetPhotosResponse(result, hasNext ? encodeCursor(page.getLast().getRecord()) : null);
+        String next = hasNext ? encodeCursor(page.getLast().occurredAt(), page.getLast().id()) : null;
+        return new PetPhotosResponse(result, next);
+    }
+
+    private record AlbumEntry(Long id, Instant occurredAt, String kind, String label, String memo,
+            Long photoId, String storageKey, Integer width, Integer height) {
+        static AlbumEntry record(CareRecordJpaRepository.AlbumPhoto row) {
+            var record = row.getRecord();
+            var item = row.getItem();
+            return new AlbumEntry(record.getId(), record.getOccurredAt(), item.getCode(), item.getName(), record.getMemo(),
+                    record.getPhotoFileId(), row.getStorageKey(), row.getWidth(), row.getHeight());
+        }
+
+        static AlbumEntry handover(File file) {
+            return new AlbumEntry(-file.getId(), file.getAlbumDate(), HANDOVER_ALBUM_KIND, HANDOVER_ALBUM_LABEL,
+                    null, file.getId(), file.getStorageKey(), file.getWidth(), file.getHeight());
+        }
     }
 
     private Integer knownDimension(Integer value) {
@@ -375,7 +428,7 @@ public class RecordService {
         if (containsContact(memo) || containsContact(detail == null ? null : detail.toString()))
             throw error(RecordErrorCode.MEMO_CONTACT_NOT_ALLOWED);
     }
-    private boolean containsContact(String value) { return value != null && CONTACT.matcher(value).find(); }
+    public static boolean containsContact(String value) { return value != null && CONTACT.matcher(value).find(); }
     private RoutineUpdatedResponse recalculate(Long userId, Routine routine, Instant now) {
         if (routine == null) return null;
         CareRecord latest = records.findFirstByUserIdAndRoutineIdAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(
@@ -508,7 +561,11 @@ public class RecordService {
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
     private String encodeCursor(CareRecord record) {
-        String raw = record.getOccurredAt() + "|" + record.getId();
+        return encodeCursor(record.getOccurredAt(), record.getId());
+    }
+
+    private String encodeCursor(Instant occurredAt, long id) {
+        String raw = occurredAt + "|" + id;
         return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
     private Cursor decodeCursor(String value) {

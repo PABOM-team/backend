@@ -55,6 +55,13 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
         Integer getHeight();
     }
 
+    List<CareRecord> findByUserIdAndPetIdAndDeletedAtIsNullAndOccurredAtGreaterThanEqualAndOccurredAtLessThanOrderByOccurredAtDescIdDesc(
+            Long userId, Long petId, Instant from, Instant to);
+
+    @Query("select r from CareRecord r where r.userId = :userId and r.petId = :petId "
+            + "and r.deletedAt is null and r.photoFileId in :fileIds")
+    List<CareRecord> findSelectedAlbumRecords(Long userId, Long petId, Collection<Long> fileIds);
+
     Optional<CareRecord> findByUserIdAndClientRequestId(Long userId, String clientRequestId);
     Optional<CareRecord> findByIdAndUserId(Long id, Long userId);
 

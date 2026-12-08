@@ -27,7 +27,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class FileUploadService {
 
     static final long MAX_IMAGE_SIZE_BYTES = 50L * 1024 * 1024;
-    static final Duration DOWNLOAD_URL_VALIDITY = Duration.ofMinutes(10);
+    public static final Duration DOWNLOAD_URL_VALIDITY = Duration.ofMinutes(10);
     private static final Map<String, String> CONTENT_TYPE_EXTENSIONS = Map.of(
             "image/jpeg", "jpg",
             "image/png", "png"

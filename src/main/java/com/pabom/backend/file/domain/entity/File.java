@@ -42,6 +42,9 @@ public class File {
     @Column(name = "storage_key", nullable = false, length = 500, unique = true)
     private String storageKey;
 
+    @Column(name = "physical_storage_key", length = 500)
+    private String physicalStorageKey;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 30)
     private FileStatus status;
@@ -57,6 +60,26 @@ public class File {
 
     @Column(name = "replaces_photo_id")
     private Long replacesPhotoId;
+
+    @Column(name = "shared_object_id")
+    private Long sharedObjectId;
+
+    @Column(name = "album_pet_id")
+    private Long albumPetId;
+
+    @Column(name = "album_date")
+    private Instant albumDate;
+
+    public Long getSharedObjectId() { return sharedObjectId; }
+    public Long getAlbumPetId() { return albumPetId; }
+    public Instant getAlbumDate() { return albumDate; }
+    public void share(Long objectId) { sharedObjectId = objectId; }
+    public void bindSharedObject(Long objectId, String physicalKey) {
+        share(objectId);
+        physicalStorageKey = physicalKey;
+    }
+    public void attachToAlbum(Long petId, Instant date) { albumPetId = petId; albumDate = date; }
+    public void detachFromAlbum() { albumPetId = null; albumDate = null; }
 
     public Long getReplacesPhotoId() {
         return replacesPhotoId;
@@ -150,7 +173,7 @@ public class File {
     }
 
     public String getStorageKey() {
-        return storageKey;
+        return physicalStorageKey == null ? storageKey : physicalStorageKey;
     }
 
     public FileStatus getStatus() {

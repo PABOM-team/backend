@@ -45,6 +45,10 @@ public interface PetPhotosControllerDocs {
             {"resultType":"SUCCESS","success":{"data":{"items":[{"itemType":"RECORD","recordId":905,"date":"2026-12-05T09:00:00+09:00","kind":"FEED","kindLabel":"급여","memo":null,"photos":[{"photoId":301,"url":"https://example.com/signed","width":1600,"height":1200,"order":0}]}],"nextCursor":null}},"error":null,"meta":{"timestamp":"2026-12-05T00:00:00","path":"/api/v1/pets/12/photos"}}
             """;
 
+    String LIST_HANDOVER_OK = """
+            {"resultType":"SUCCESS","success":{"data":{"items":[{"itemType":"HANDOVER","recordId":null,"date":"2026-12-05T09:00:00+09:00","kind":"HANDOVER","kindLabel":"인계받은 사진","memo":null,"photos":[{"photoId":302,"url":"https://example.com/signed","width":1600,"height":1200,"order":0}],"itemId":-302}],"nextCursor":null}},"error":null,"meta":{"timestamp":"2026-12-05T00:00:00","path":"/api/v1/pets/12/photos"}}
+            """;
+
     @Operation(summary = "개체별 사진첩 요약 조회", description = "최근 사진 최대 5장과 관리 항목별 집계를 반환합니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponse(responseCode = "200", description = "요약 조회 성공", content = @Content(
@@ -67,10 +71,11 @@ public interface PetPhotosControllerDocs {
     ResponseEntity<ApiResponseBody<PetPhotosResponse.Summary>> photosSummary(Long petId,
             @Parameter(hidden = true) AuthUser user, @Parameter(hidden = true) HttpServletRequest request);
 
-    @Operation(summary = "개체별 사진첩 목록 조회", description = "기록 발생 시각과 기록 ID 내림차순으로 조회합니다.",
+    @Operation(summary = "개체별 사진첩 목록 조회", description = "사진 시각과 항목 ID 내림차순으로 조회합니다. 인계 사진은 HANDOVER 항목입니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponse(responseCode = "200", description = "목록 조회 성공", content = @Content(
-            schema = @Schema(implementation = OpenApiSchemas.PetPhotosEnvelope.class), examples = @ExampleObject(value = LIST_OK)))
+            schema = @Schema(implementation = OpenApiSchemas.PetPhotosEnvelope.class), examples = {
+            @ExampleObject(name = "기록 사진", value = LIST_OK), @ExampleObject(name = "인계 사진", value = LIST_HANDOVER_OK)}))
     @ApiResponse(responseCode = "400", description = "잘못된 요청", content = @Content(
             schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples =
             @ExampleObject(name = "VALIDATION_FAILED", value = VALIDATION_FAILED + ERROR_META + PHOTOS_PATH + END)))
@@ -85,9 +90,9 @@ public interface PetPhotosControllerDocs {
             @ExampleObject(name = "PET_NOT_FOUND", value = PET_NOT_FOUND + ERROR_META + PHOTOS_PATH + END),
             @ExampleObject(name = "RECORD_NOT_FOUND", value = RECORD_NOT_FOUND + ERROR_META + PHOTOS_PATH + END)}))
     ResponseEntity<ApiResponseBody<PetPhotosResponse>> photos(Long petId,
-            @Parameter(description = "관리 항목 코드", example = "FEED") String kind,
+            @Parameter(description = "관리 항목 코드 또는 HANDOVER. 쉼표로 복수 지정할 수 있습니다.", example = "FEED") String kind,
             @Parameter(description = "이전 응답의 nextCursor") String cursor,
             @Parameter(description = "페이지 크기 (1~50, 기본 30)") int size,
-            @Parameter(description = "첫 항목에 포함할 기록 ID. cursor와 함께 지정할 수 없습니다.") Long startItemId,
+            @Parameter(description = "첫 항목에 포함할 기록 ID 또는 인계 사진의 itemId. cursor와 함께 지정할 수 없습니다.") Long startItemId,
             @Parameter(hidden = true) AuthUser user, @Parameter(hidden = true) HttpServletRequest request);
 }

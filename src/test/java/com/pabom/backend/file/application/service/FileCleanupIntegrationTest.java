@@ -21,6 +21,7 @@ import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.domain.type.FileStatus;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
+import com.pabom.backend.file.infrastructure.persistence.SharedPhotoObjectRepository;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.pet.application.command.PatchValue;
 import com.pabom.backend.pet.application.command.UpdatePetCommand;
@@ -80,6 +81,7 @@ class FileCleanupIntegrationTest {
 
     @Autowired FileCleanupService cleanup;
     @Autowired FileJpaRepository files;
+    @Autowired SharedPhotoObjectRepository sharedObjects;
     @Autowired UserJpaRepository users;
     @Autowired com.pabom.backend.user.domain.repository.UserRepository userRepository;
     @Autowired PhotoUsageService usage;
@@ -258,7 +260,7 @@ class FileCleanupIntegrationTest {
         assertThat(files.findById(photo.getId()).orElseThrow().getStatus()).isEqualTo(FileStatus.DELETED);
         assertThatThrownBy(() -> changePetPhoto(pet, photo.getId())).isInstanceOf(BusinessException.class);
 
-        FileCleanupService restarted = new FileCleanupService(files, records, storage, clock, userRepository, transactionManager, 50, 300000);
+        FileCleanupService restarted = new FileCleanupService(files, records, storage, sharedObjects, clock, userRepository, transactionManager, 50, 300000);
         restarted.processDueFiles();
         verify(storage).delete(photo.getStorageKey());
         when(clock.instant()).thenReturn(NOW.plusSeconds(300));

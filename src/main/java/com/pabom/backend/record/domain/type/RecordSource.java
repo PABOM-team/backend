@@ -1,3 +1,3 @@
 package com.pabom.backend.record.domain.type;
 
-public enum RecordSource { MANUAL }
+public enum RecordSource { MANUAL, HANDOVER }
