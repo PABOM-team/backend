@@ -10,7 +10,7 @@
 | GET | `/api/v1/handover-cards?status=ACTIVE` | Bearer | 200 |
 | DELETE | `/api/v1/handover-cards/{code}` | Bearer 및 카드 소유자 | 200 |
 
-Swagger Handover 그룹은 `/v3/api-docs/Handover`에서 제공한다. 쿼리 `status`를 생략하면 보낸 카드 전체를 조회한다. 변형 응답, 오류 코드, 공통 응답 전체 JSON은 Swagger에서도 확인할 수 있다.
+전체 OpenAPI 문서(`/v3/api-docs`)에서 인계 카드 API를 `Handover` 태그로 확인할 수 있다. 쿼리 `status`를 생략하면 보낸 카드 전체를 조회한다. 변형 응답, 오류 코드, 공통 응답 전체 JSON은 Swagger에서도 확인할 수 있다.
 
 ### 요청과 응답 예시
 
