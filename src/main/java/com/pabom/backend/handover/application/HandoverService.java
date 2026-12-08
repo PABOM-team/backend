@@ -91,6 +91,9 @@ public class HandoverService {
         Instant now = clock.instant();
         LocalDate today = dueDates.toServiceDate(now);
         LocalDate date = request.handoverDate() == null ? today : request.handoverDate();
+        if (date.isBefore(today)) {
+            throw error(AuthErrorCode.VALIDATION_FAILED);
+        }
         ShareRequest share = request.share();
         boolean shareRoutines = share == null || !Boolean.FALSE.equals(share.routines());
         long days = share == null || share.recordDays() == null ? 14 : share.recordDays();

@@ -28,7 +28,8 @@ public final class HandoverDtos {
     public record CreateRequest(
             @NotNull UUID clientRequestId,
             @NotNull @Positive @JsonDeserialize(using = StrictLongDeserializer.class) Long petId,
-            @Schema(description = "기본 오늘(KST)", nullable = true) LocalDate handoverDate,
+            @Schema(description = "생략하거나 null이면 KST 오늘을 사용합니다. KST 오늘과 미래 날짜를 허용하며 미래 날짜의 상한은 없습니다.",
+                    nullable = true) LocalDate handoverDate,
             @Valid @Schema(nullable = true) ShareRequest share,
             @Schema(defaultValue = "false", nullable = true) @JsonDeserialize(using = StrictBooleanDeserializer.class) Boolean shareSenderNickname,
             @NotNull @AssertTrue @Schema(allowableValues = "true")

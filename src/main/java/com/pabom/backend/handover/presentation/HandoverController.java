@@ -34,7 +34,9 @@ public class HandoverController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "인계 카드 생성", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
+    @Operation(summary = "인계 카드 생성",
+            description = "새 카드의 handoverDate가 KST 기준 과거이면 400 VALIDATION_FAILED를 반환합니다. 유효기간은 발급 시각부터 7일입니다.",
+            security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     public ApiResponseBody<Created> create(@Valid @RequestBody CreateRequest body,
             @AuthenticationPrincipal AuthUser user, HttpServletRequest request) {
         return ApiResponseBody.success(service.create(requireAuth(user, request), body), request);

@@ -150,6 +150,42 @@ class HandoverIntegrationTest {
     }
 
     @Test
+    void defaultsToKstTodayAndAllowsExplicitTodayAndFarFuture() throws Exception {
+        setTime(Instant.parse("2026-12-08T15:00:00Z"));
+        record(owner, original, NOW, null);
+        LocalDate kstToday = TODAY.plusDays(1);
+
+        String defaultCode = createCard(createBody(original, false, 14, List.of(), false));
+        preview(defaultCode, null).andExpect(jsonPath("$.success.data.handoverDate").value(kstToday.toString()));
+
+        String todayCode = createCard(createBody(original, false, 14, List.of(), false)
+                .put("handoverDate", kstToday.toString()));
+        preview(todayCode, null).andExpect(jsonPath("$.success.data.handoverDate").value(kstToday.toString()));
+
+        String futureDate = kstToday.plusYears(100).toString();
+        var created = data(create(owner, createBody(original, false, 14, List.of(), false)
+                .put("handoverDate", futureDate)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success.data.expiresAt").value("2026-12-16T00:00:00+09:00")));
+        preview(created.path("code").asText(), null)
+                .andExpect(jsonPath("$.success.data.handoverDate").value(futureDate));
+    }
+
+    @Test
+    void rejectsPastKstDateWithoutRevokingCardAndPreservesIdenticalReplay() throws Exception {
+        setTime(Instant.parse("2026-12-08T14:59:59Z"));
+        record(owner, original, NOW, null);
+        var request = createBody(original, false, 14, List.of(), false).put("handoverDate", TODAY.toString());
+        var created = data(create(owner, request).andExpect(status().isCreated()));
+
+        setTime(Instant.parse("2026-12-08T15:00:00Z"));
+        var newRequest = request.deepCopy().put("clientRequestId", UUID.randomUUID().toString());
+        create(owner, newRequest).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        preview(created.path("code").asText(), null).andExpect(jsonPath("$.success.data.status").value("ACTIVE"));
+        assertThat(data(create(owner, request).andExpect(status().isCreated()))).isEqualTo(created);
+    }
+
+    @Test
     void validatesConsentPeriodsAndPhotoScopeAndKeepsPreviousOnFailure() throws Exception {
         var request = createBody(original, false, null, List.of(), false);
         create(owner, request).andExpect(status().isBadRequest())
@@ -418,6 +454,9 @@ class HandoverIntegrationTest {
         assertThat(docs.path("paths").size()).isEqualTo(3);
         var create = docs.path("paths").path(BASE).path("post");
         assertThat(create.at("/requestBody/content/application~1json/examples/요청/value/consentAgreed").asBoolean()).isTrue();
+        assertThat(create.path("description").asText()).contains("KST 기준 과거", "400 VALIDATION_FAILED", "7일");
+        assertThat(create.at("/responses/400/content/application~1json/examples/VALIDATION_FAILED/value/error/code").asText())
+                .isEqualTo("VALIDATION_FAILED");
         assertThat(create.at("/responses/400/content/application~1json/examples/HANDOVER_RECORD_REQUIRED/value/error/code").asText())
                 .isEqualTo("HANDOVER_RECORD_REQUIRED");
         var preview = docs.path("paths").path(BASE + "/{code}").path("get");
