@@ -4,6 +4,7 @@ import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.domain.type.FileStatus;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
+import com.pabom.backend.file.infrastructure.persistence.SharedPhotoObjectRepository;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.record.domain.entity.CareRecord;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
@@ -27,9 +28,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class FileCleanupService {
 
     private static final Logger log = LoggerFactory.getLogger(FileCleanupService.class);
-    private static final List<FilePurpose> IMAGE_PURPOSES = List.of(FilePurpose.PET_PHOTO, FilePurpose.RECORD_PHOTO);
+    private static final List<FilePurpose> IMAGE_PURPOSES = List.of(FilePurpose.PET_PHOTO, FilePurpose.RECORD_PHOTO, FilePurpose.HANDOVER_PHOTO);
 
     private final FileJpaRepository files;
+    private final SharedPhotoObjectRepository sharedObjects;
     private final CareRecordJpaRepository records;
     private final FileStoragePort storage;
     private final Clock clock;
@@ -39,10 +41,11 @@ public class FileCleanupService {
     private final long retryDelayMs;
 
     public FileCleanupService(FileJpaRepository files, CareRecordJpaRepository records, FileStoragePort storage,
-            Clock clock, UserRepository users, PlatformTransactionManager manager,
+            SharedPhotoObjectRepository sharedObjects, Clock clock, UserRepository users, PlatformTransactionManager manager,
             @Value("${app.files.cleanup-batch-size:50}") int batchSize,
             @Value("${app.files.cleanup-retry-delay-ms:300000}") long retryDelayMs) {
         this.files = files;
+        this.sharedObjects = sharedObjects;
         this.records = records;
         this.storage = storage;
         this.clock = clock;
@@ -138,9 +141,13 @@ public class FileCleanupService {
             return false;
         }
         // 파일 행 잠금으로 다른 서버의 중복 삭제를 막는다. DB 실패 시 이미 커밋된 삭제 상태로 재시도한다.
-        storage.delete(file.getStorageKey());
+        Long objectId = file.getSharedObjectId();
+        var object = objectId == null ? null : sharedObjects.lock(objectId);
+        boolean lastReference = object == null || !files.existsBySharedObjectIdAndIdNot(objectId, id);
+        if (lastReference) storage.delete(file.getStorageKey());
         files.delete(file);
         files.flush();
+        if (object != null && lastReference) sharedObjects.delete(object);
         return true;
     }
 }

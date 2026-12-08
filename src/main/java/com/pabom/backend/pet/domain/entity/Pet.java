@@ -102,6 +102,14 @@ public class Pet {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "registration_source", length = 20)
+    private RegistrationSource registrationSource;
+
+    public enum RegistrationSource { HANDOVER }
+    public void markReceived() { registrationSource = RegistrationSource.HANDOVER; }
+    public RegistrationSource getRegistrationSource() { return registrationSource; }
+
     protected Pet() {
     }
 

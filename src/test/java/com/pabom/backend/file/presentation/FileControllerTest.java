@@ -13,6 +13,7 @@ import com.pabom.backend.file.application.result.FileDownloadResult;
 import com.pabom.backend.file.application.result.FileUploadResult;
 import com.pabom.backend.file.application.service.FileQueryService;
 import com.pabom.backend.file.application.service.FileUploadService;
+import com.pabom.backend.file.application.service.SharedPhotoService;
 import com.pabom.backend.file.domain.error.FileErrorCode;
 import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.domain.type.FileStatus;
@@ -42,7 +43,7 @@ class FileControllerTest {
     void setUp() {
         uploadService = mock(FileUploadService.class);
         queryService = mock(FileQueryService.class);
-        FileController controller = new FileController(uploadService, queryService);
+        FileController controller = new FileController(uploadService, queryService, mock(SharedPhotoService.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(new GlobalExceptionHandler())

@@ -23,6 +23,8 @@ server:
   forward-headers-strategy: framework
 
 app:
+  handover:
+    frontend-url: ${HANDOVER_FRONTEND_URL:https://pabom.app}
   exports:
     hmac-secret: ${EXPORT_HMAC_SECRET}
   auth:

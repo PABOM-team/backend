@@ -72,7 +72,8 @@ public interface FileControllerDocs {
     ResponseEntity<ApiResponseBody<FileUploadResponse>> upload(
             @Parameter(description = "업로드할 JPEG/PNG 파일", required = true,
                     schema = @Schema(type = "string", format = "binary")) MultipartFile file,
-            @Parameter(description = "PET_PHOTO, RECORD_PHOTO", required = true)
+            @Parameter(description = "PET_PHOTO, RECORD_PHOTO", required = true,
+                    schema = @Schema(allowableValues = {"PET_PHOTO", "RECORD_PHOTO"}))
             FilePurpose purpose,
             @Parameter(description = "교체할 현재 사진의 파일 ID") Long replacesPhotoId,
             @Parameter(hidden = true) AuthUser authUser,

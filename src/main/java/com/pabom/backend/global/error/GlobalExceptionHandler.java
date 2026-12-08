@@ -31,7 +31,7 @@ public class GlobalExceptionHandler {
                 errorCode.getStatus().value(),
                 errorCode.getCode(),
                 request.getMethod(),
-                request.getRequestURI()
+                logPath(request)
         );
         ErrorBody error = new ErrorBody(errorCode.getCode(), exception.getMessage(), exception.details());
         return ResponseEntity.status(errorCode.getStatus())
@@ -128,11 +128,25 @@ public class GlobalExceptionHandler {
             Exception exception,
             HttpServletRequest request
     ) {
-        log.error("Unhandled exception occurred. uri={}", request.getRequestURI(), exception);
+        if (isHandoverRequest(request)) {
+            log.error("Unhandled handover exception. uri={} type={}", logPath(request),
+                    exception.getClass().getSimpleName());
+        } else {
+            log.error("Unhandled exception occurred. uri={}", request.getRequestURI(), exception);
+        }
         BaseErrorCode errorCode = GlobalErrorCode.INTERNAL_SERVER_ERROR;
         ErrorBody error = new ErrorBody(errorCode.getCode(), errorCode.getMessage(), null);
         return ResponseEntity.status(errorCode.getStatus())
                 .body(ApiResponseBody.fail(error, request));
+    }
+
+    private boolean isHandoverRequest(HttpServletRequest request) {
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        return path.equals("/api/v1/handover-cards") || path.startsWith("/api/v1/handover-cards/");
+    }
+
+    private String logPath(HttpServletRequest request) {
+        return isHandoverRequest(request) ? "/api/v1/handover-cards" : request.getRequestURI();
     }
 
     public record FieldErrorDetail(String field, String message) {

@@ -20,6 +20,8 @@ server:
   forward-headers-strategy: framework
 
 app:
+  handover:
+    frontend-url: ${HANDOVER_FRONTEND_URL:https://dev.pabom.app}
   auth:
     allowed-origins: ${AUTH_ALLOWED_ORIGINS:https://dev.pabom.app}
     refresh-cookie-secure: true

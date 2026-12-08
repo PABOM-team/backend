@@ -3,6 +3,7 @@ package com.pabom.backend.user.application.service;
 import com.pabom.backend.agreement.domain.repository.UserAgreementRepository;
 import com.pabom.backend.event.domain.repository.LoginEventRepository;
 import com.pabom.backend.file.application.service.FileCleanupService;
+import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
 import com.pabom.backend.notification.domain.repository.NotificationLogRepository;
 import com.pabom.backend.notification.domain.repository.NotificationSettingRepository;
 import com.pabom.backend.notification.domain.repository.PushTokenRepository;
@@ -34,6 +35,7 @@ public class WithdrawalCleanupService {
 
     private final WithdrawalCleanupJobJpaRepository jobRepository;
     private final FileCleanupService fileCleanup;
+    private final FileJpaRepository files;
     private final PetRepository petRepository;
     private final CareRecordRevisionJpaRepository recordRevisionRepository;
     private final CareRecordJpaRepository recordRepository;
@@ -87,6 +89,7 @@ public class WithdrawalCleanupService {
                 recordRevisionRepository.deleteAllByUserId(userId);
                 recordRepository.deleteAllByUserId(userId);
                 routineRepository.deleteAllByPetIdIn(petIds);
+                if (!petIds.isEmpty()) files.detachAlbums(petIds);
                 petRepository.deleteAllByUserId(userId);
                 agreementRepository.deleteAllByUserId(userId);
                 refreshTokenRepository.deleteAllByUserId(userId);

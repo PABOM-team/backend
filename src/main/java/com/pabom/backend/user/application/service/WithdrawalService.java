@@ -2,6 +2,7 @@ package com.pabom.backend.user.application.service;
 
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.handover.application.HandoverLifecycle;
 import com.pabom.backend.notification.domain.repository.PushTokenRepository;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.entity.WithdrawalCleanupJob;
@@ -23,6 +24,7 @@ public class WithdrawalService {
     private final WithdrawalCleanupJobJpaRepository cleanupJobRepository;
     private final PushTokenRepository pushTokenRepository;
     private final Clock clock;
+    private final HandoverLifecycle handoverLifecycle;
 
     @Transactional
     public void withdraw(Long userId) {
@@ -33,6 +35,7 @@ public class WithdrawalService {
         }
 
         Instant now = clock.instant();
+        handoverLifecycle.withdraw(userId, now);
         user.withdraw(now);
         userRepository.save(user);
         refreshTokenRepository.revokeAllByUserId(userId, now);

@@ -50,7 +50,7 @@ class DatabaseMigrationTest {
                 VALUES (901, 'TERMS', '1.0', TRUE, CURRENT_TIMESTAMP)
                 """);
 
-        var upgrade = Flyway.configure().dataSource(dataSource).load();
+        var upgrade = Flyway.configure().dataSource(dataSource).target("20261206000100").load();
         assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
         upgrade.validate();
 

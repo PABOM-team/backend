@@ -26,13 +26,18 @@ public interface FileJpaRepository extends JpaRepository<File, Long> {
             from Pet p where p.photoFileId = f.id and p.userId = f.ownerId and p.deletedAt is null
             and f.purpose = com.pabom.backend.file.domain.type.FilePurpose.PET_PHOTO
             """;
+    String LIVE_ALBUM = """
+            from Pet p where p.id = f.albumPetId and p.userId = f.ownerId and p.deletedAt is null
+            and f.purpose = com.pabom.backend.file.domain.type.FilePurpose.HANDOVER_PHOTO
+            """;
     String HAS_ATTACHMENT = """
             exists (select 1 from Pet p where p.photoFileId = f.id)
             or exists (select 1 from CareRecord r where r.photoFileId = f.id)
+            or f.albumPetId is not null
             or exists (select 1 from CareRecordRevision v where v.beforePhotoFileId = f.id or v.afterPhotoFileId = f.id)
             """;
 
-    @Query("select coalesce(sum((select count(r) " + LIVE_RECORD + ") + (select count(p) " + LIVE_PET + ")), 0)"
+    @Query("select coalesce(sum((select count(r) " + LIVE_RECORD + ") + (select count(p) " + LIVE_PET + ") + (select count(p) " + LIVE_ALBUM + ")), 0)"
             + " from File f where f.ownerId = :ownerId and f.status <> :deleted")
     long countPhotos(Long ownerId, FileStatus deleted);
 
@@ -42,12 +47,13 @@ public interface FileJpaRepository extends JpaRepository<File, Long> {
     @Query("""
             select count(f) > 0 from File f
             where f.id = :id and f.ownerId = :ownerId and f.purpose = :purpose and f.status <> :deleted
-            """ + "and (exists (select 1 " + LIVE_RECORD + ") or exists (select 1 " + LIVE_PET + "))")
+            """ + "and (exists (select 1 " + LIVE_RECORD + ") or exists (select 1 " + LIVE_PET + ") or exists (select 1 " + LIVE_ALBUM + "))")
     boolean isLivePhoto(Long id, Long ownerId, FilePurpose purpose, FileStatus deleted);
 
     @Query("""
             select f from File f where f.id = :id and f.ownerId = :ownerId and f.status <> :deleted
             """ + "and (exists (select 1 " + LIVE_RECORD + ") or exists (select 1 " + LIVE_PET + ")"
+            + " or exists (select 1 " + LIVE_ALBUM + ")"
             + " or (f.tempExpiresAt > :now and f.cleanupRetryAt is null and not (" + HAS_ATTACHMENT + ")))")
     Optional<File> findDownloadable(Long id, Long ownerId, FileStatus deleted, Instant now);
 
@@ -57,6 +63,8 @@ public interface FileJpaRepository extends JpaRepository<File, Long> {
     // 개체 삭제 정책에 따라 개체 및 그 기록의 파일을 보존한다.
     String UNREFERENCED = """
             and not exists (select 1 from Pet p where p.photoFileId = f.id)
+            and not exists (select 1 from Pet p where p.id = f.albumPetId)
+            and not exists (select 1 from HandoverPhotoReference h where h.fileId = f.id)
             and not exists (select 1 from CareRecord r where r.photoFileId = f.id
                             and (r.deletedAt is null or r.deletedAt > :restoreCutoff
                                  or exists (select 1 from Pet parent
@@ -98,6 +106,22 @@ public interface FileJpaRepository extends JpaRepository<File, Long> {
     List<Long> findIdsByOwnerId(@Param("ownerId") Long ownerId);
 
     boolean existsByOwnerId(Long ownerId);
+    boolean existsBySharedObjectIdAndIdNot(Long sharedObjectId, Long id);
+
+    @Modifying(flushAutomatically = true)
+    @Query("update File f set f.albumPetId = null, f.albumDate = null where f.albumPetId in :petIds")
+    void detachAlbums(Collection<Long> petIds);
+
+    @Query("select f.id from File f where f.albumPetId = :petId")
+    List<Long> findAlbumFileIds(Long petId);
+
+    @Query("""
+            select f from File f join Pet p on p.id = f.albumPetId and p.userId = f.ownerId
+            where p.id = :petId and p.deletedAt is null and f.ownerId = :ownerId
+              and f.status = com.pabom.backend.file.domain.type.FileStatus.TEMP
+            order by f.albumDate desc, f.id asc
+            """)
+    List<File> findAlbumFiles(Long ownerId, Long petId);
 
     List<File> findAllByOwnerId(Long ownerId);
 }

@@ -37,6 +37,17 @@ public class RoutineDueDateCalculator {
         return toDateOnlyInstant(toServiceDate(enabledAt).plusDays(intervalDays));
     }
 
+    public Instant firstDueForHandover(String itemCode, boolean active, Integer intervalDays, Instant acceptedAt) {
+        if (!active || intervalDays == null) return null;
+        if (itemCode != null) {
+            Instant scheduled = firstDueAt(itemCode, true, intervalDays, acceptedAt);
+            if (scheduled != null) return scheduled;
+            scheduled = firstDueAfterEnable(itemCode, intervalDays, acceptedAt);
+            if (scheduled != null) return scheduled;
+        }
+        return toDateOnlyInstant(toServiceDate(acceptedAt));
+    }
+
     public Instant nextDueAfterCompletion(LocalDate actualCompletionDate, int intervalDays) {
         return toDateOnlyInstant(actualCompletionDate.plusDays(intervalDays));
     }

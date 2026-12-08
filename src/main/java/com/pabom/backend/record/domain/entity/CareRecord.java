@@ -70,6 +70,20 @@ public class CareRecord {
         return record;
     }
 
+    public static CareRecord handover(Long userId, Long petId, Long itemId, String requestId,
+            String requestHash, RecordType type, Instant occurredAt, TimePrecision precision,
+            FeedingOutcome outcome, BigDecimal valueNum, String detailJson, String memo, SkipReasonCode skipReason,
+            Long guidelineVersionId, String versionLabel, Instant now) {
+        CareRecord record = manual(userId, petId, itemId, null, requestId, requestHash, occurredAt,
+                precision, outcome, valueNum, detailJson, memo, null, now);
+        record.recordType = type;
+        record.source = RecordSource.HANDOVER;
+        record.skipReasonCode = skipReason;
+        record.guidelineVersionId = guidelineVersionId;
+        record.standardVersionLabel = versionLabel;
+        return record;
+    }
+
     public void edit(Instant occurredAt, TimePrecision precision, FeedingOutcome outcome,
             BigDecimal valueNum, String detailJson, String memo, Long photoFileId, Instant now) {
         this.occurredAt = occurredAt; this.timePrecision = precision; this.outcome = outcome;

@@ -49,6 +49,18 @@ public class Routine {
         routine.updatedAt = now;
         return routine;
     }
+    public static Routine handover(Long petId, Long careItemId, Integer intervalDays, boolean enabled,
+            Long guidelineVersionId, String foodName, LocalDate startDate, Instant dueAt, Instant now) {
+        Routine routine = active(petId, careItemId, intervalDays, now);
+        routine.active = enabled;
+        routine.guidelineVersionId = guidelineVersionId;
+        routine.cycleSource = CycleSource.HANDOVER;
+        routine.foodName = foodName;
+        routine.startDate = startDate;
+        routine.nextDueAt = dueAt;
+        return routine;
+    }
+
     public void updateNextDueAt(Instant nextDueAt, Instant now) { this.nextDueAt = nextDueAt; this.updatedAt = now; }
     public void finishOccurrence(LocalDate actionDate, boolean done, Instant nextDueAt, Instant now) {
         if (done) this.lastDoneOn = actionDate;

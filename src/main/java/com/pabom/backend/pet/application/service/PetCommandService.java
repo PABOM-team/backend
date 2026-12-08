@@ -8,6 +8,7 @@ import com.pabom.backend.careguideline.application.service.InitialRoutineCreatio
 import com.pabom.backend.event.application.service.ServerEventRecorder;
 import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.handover.application.HandoverLifecycle;
 import com.pabom.backend.pet.application.command.CreatePetCommand;
 import com.pabom.backend.pet.application.command.UpdatePetCommand;
 import com.pabom.backend.pet.application.result.PetResult;
@@ -44,6 +45,7 @@ public class PetCommandService {
     private final ServerEventRecorder serverEvents;
     private final CareRecordJpaRepository careRecordRepository;
     private final InitialRoutineCreationService initialRoutineCreationService;
+    private final HandoverLifecycle handoverLifecycle;
 
     @Transactional
     public PetResult create(Long userId, CreatePetCommand command) {
@@ -107,6 +109,7 @@ public class PetCommandService {
         Pet pet = petRepository.findActiveByIdAndUserIdForUpdate(petId, userId)
                 .orElseThrow(() -> new BusinessException(PetErrorCode.PET_NOT_FOUND));
         Instant now = clock.instant();
+        handoverLifecycle.revokeForPet(petId, now);
         pet.delete(now);
         careRecordRepository.softDeleteActiveByPetId(petId, now);
     }
