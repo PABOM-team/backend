@@ -7,7 +7,6 @@ import com.pabom.backend.careguideline.application.result.SpeciesCareStandardsRe
 import com.pabom.backend.careguideline.infrastructure.persistence.CareEnvironmentStandardJpaRepository;
 import com.pabom.backend.careguideline.domain.entity.*;
 import com.pabom.backend.careguideline.domain.error.CareGuidelineQueryErrorCode;
-import com.pabom.backend.careguideline.infrastructure.persistence.CareItemDescriptionJpaRepository;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.record.domain.entity.CareItem;
 import com.pabom.backend.record.infrastructure.persistence.CareItemJpaRepository;
@@ -29,7 +28,6 @@ public class SpeciesCareStandardsQueryService {
     private final SpeciesJpaRepository speciesRepository;
     private final ApplicableCareGuidelineService applicableGuidelines;
     private final CareItemJpaRepository careItems;
-    private final CareItemDescriptionJpaRepository descriptions;
     private final CareEnvironmentStandardJpaRepository environments;
 
     public SpeciesCareStandardsResult get(Long speciesId) {
@@ -38,10 +36,21 @@ public class SpeciesCareStandardsQueryService {
         CareGuidelineVersion version = applicableGuidelines.requireApplicable();
         LifeStage juvenile = applicableGuidelines.requireStage("JUVENILE");
         LifeStage adult = applicableGuidelines.requireStage("ADULT");
+        List<CareStandard> standards = applicableGuidelines.standards(
+                version.getId(), speciesId, List.of(juvenile.getId(), adult.getId()));
+        Map<Long, List<CareStandard>> byStage = standards.stream()
+                .collect(Collectors.groupingBy(CareStandard::getLifeStageId));
+        Set<Long> itemIds = standards.stream().map(CareStandard::getCareItemId).collect(Collectors.toSet());
+        Map<Long, CareItem> items = careItems.findAllById(itemIds).stream()
+                .collect(Collectors.toMap(CareItem::getId, Function.identity()));
+        var descriptions = applicableGuidelines.descriptions(List.of(version.getId()), speciesId, itemIds);
+        List<CareItemStandard> juvenileItems = stageItems(
+                byStage.getOrDefault(juvenile.getId(), List.of()), items, descriptions);
         List<LifeStageStandards> stages = List.of(
-                stage(version, species, "JUVENILE", juvenile),
-                stage(version, species, "ADULT", adult),
-                stage(version, species, "UNKNOWN", juvenile));
+                new LifeStageStandards("JUVENILE", juvenile.getCode(), juvenileItems),
+                new LifeStageStandards("ADULT", adult.getCode(), stageItems(
+                        byStage.getOrDefault(adult.getId(), List.of()), items, descriptions)),
+                new LifeStageStandards("UNKNOWN", juvenile.getCode(), juvenileItems));
         // 환경 기준은 같은 게시 버전의 안내 데이터만 읽으며 루틴 계산에는 사용하지 않는다.
         List<EnvironmentStandard> environmentStandards = environments
                 .findAllByGuidelineVersionIdAndSpeciesIdOrderByEnvironmentCode(version.getId(), speciesId).stream()
@@ -53,33 +62,20 @@ public class SpeciesCareStandardsQueryService {
                 species.getCommonName(), stages, environmentStandards);
     }
 
-    private LifeStageStandards stage(CareGuidelineVersion version, Species species,
-            String requestedStage, LifeStage appliedStage) {
-        List<CareStandard> standards = applicableGuidelines.standards(
-                version.getId(), species.getId(), appliedStage.getId());
-        if (standards.isEmpty()) {
+    private List<CareItemStandard> stageItems(List<CareStandard> standards, Map<Long, CareItem> items,
+            ApplicableCareGuidelineService.Descriptions descriptions) {
+        if (standards.isEmpty() || standards.stream().anyMatch(row -> !items.containsKey(row.getCareItemId()))) {
             throw new BusinessException(CareGuidelineQueryErrorCode.CARE_STANDARD_DATA_MISSING);
         }
-        Map<Long, CareItem> items = careItems.findAllById(
-                        standards.stream().map(CareStandard::getCareItemId).toList()).stream()
-                .collect(Collectors.toMap(CareItem::getId, Function.identity()));
-        if (items.size() != standards.stream().map(CareStandard::getCareItemId).distinct().count()) {
-            throw new BusinessException(CareGuidelineQueryErrorCode.CARE_STANDARD_DATA_MISSING);
-        }
-        List<CareItemStandard> results = standards.stream()
+        return standards.stream()
                 .sorted(Comparator.comparing(standard -> items.get(standard.getCareItemId()).getCode()))
-                .map(standard -> toItem(version.getId(), species.getId(), standard,
-                        items.get(standard.getCareItemId())))
+                .map(standard -> toItem(standard, items.get(standard.getCareItemId()),
+                        descriptions.get(standard.getGuidelineVersionId(), standard.getSpeciesId(),
+                                standard.getCareItemId())))
                 .toList();
-        return new LifeStageStandards(requestedStage, appliedStage.getCode(), results);
     }
 
-    private CareItemStandard toItem(Long versionId, Long speciesId, CareStandard standard, CareItem item) {
-        String description = descriptions.findByGuidelineVersionIdAndSpeciesIdAndCareItemId(
-                        versionId, speciesId, item.getId())
-                .or(() -> descriptions.findByGuidelineVersionIdAndSpeciesIdIsNullAndCareItemId(
-                        versionId, item.getId()))
-                .map(CareItemDescription::getDescriptionText).orElse(null);
+    private CareItemStandard toItem(CareStandard standard, CareItem item, String description) {
         return new CareItemStandard(item.getCode(), item.getName(), standard.getDefaultCycleDays(),
                 standard.getMinDays(), standard.getMaxDays(), standard.isDefaultEnabled(),
                 standard.getRecordType(), standard.getFeedResultSet(), standard.getDefaultFoodName(),

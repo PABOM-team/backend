@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pabom.backend.auth.domain.model.OAuthProvider;
+import com.pabom.backend.auth.infrastructure.token.ServiceTokenProvider;
 import com.pabom.backend.careguideline.application.command.CareGuidelineImportFiles;
 import com.pabom.backend.careguideline.application.csv.Utf8CsvParser;
 import com.pabom.backend.careguideline.domain.error.CareGuidelineErrorCode;
@@ -66,6 +67,7 @@ import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -115,6 +117,7 @@ class CareGuidelinePr2IntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
+    @Autowired ServiceTokenProvider tokens;
     @Autowired ObjectMapper mapper;
     @Autowired Utf8CsvParser csvParser;
     @Autowired FixedClockConfig clockConfig;
@@ -142,6 +145,7 @@ class CareGuidelinePr2IntegrationTest {
         assertThat(result.lifeStages()).extracting(stage -> stage.lifeStage())
                 .containsExactly("JUVENILE", "ADULT", "UNKNOWN");
         assertThat(result.lifeStages().get(2).appliedLifeStage()).isEqualTo("JUVENILE");
+        assertThat(result.lifeStages().get(2).careItems()).isEqualTo(result.lifeStages().getFirst().careItems());
         assertThat(result.lifeStages().getFirst().careItems())
                 .filteredOn(item -> item.careItemCode().equals("WEIGHT"))
                 .singleElement().extracting(item -> item.description()).isNotNull();
@@ -837,6 +841,219 @@ class CareGuidelinePr2IntegrationTest {
                         assertThat(exception.errorCode()).isEqualTo(
                                 CareGuidelineQueryErrorCode.CARE_STANDARD_NOT_FOUND));
     }
+
+    @Test
+    void selectsLatestDailyRecordByKstAndIdEvenWhenThereIsALaterRecord() {
+        PetResult pet = petCommandService.create(owner.getId(), command(UUID.randomUUID(), null, Certainty.UNKNOWN));
+        Routine feed = routinesByCode(pet.id()).get("FEED");
+        LocalDate date = LocalDate.of(2026, 11, 1);
+        Instant start = date.atStartOfDay(RoutineDueDateCalculator.SERVICE_ZONE).toInstant();
+        Instant next = date.plusDays(1).atStartOfDay(RoutineDueDateCalculator.SERVICE_ZONE).toInstant();
+        saveRecord(pet.id(), feed, start.minusSeconds(1), RecordType.DONE, FeedingOutcome.ATE_ALL);
+        saveRecord(pet.id(), feed, start, RecordType.DONE, FeedingOutcome.ATE_ALL);
+        CareRecord winner = saveRecord(pet.id(), feed, start, RecordType.SKIPPED, null);
+        jdbc.update("UPDATE care_records SET photo_file_id = ? WHERE id = ?",
+                saveTempRecordPhoto(other.getId()), winner.getId());
+        saveRecord(pet.id(), feed, start, RecordType.DONE, FeedingOutcome.ATE_ALL).delete(NOW);
+        records.save(CareRecord.manual(other.getId(), pet.id(), feed.getCareItemId(), feed.getId(),
+                UUID.randomUUID().toString(), "other", start.plusSeconds(1), TimePrecision.EXACT,
+                FeedingOutcome.ATE_ALL, null, null, null, null, NOW));
+        CareRecord followingDay = saveRecord(pet.id(), feed, next, RecordType.DONE, FeedingOutcome.ATE_ALL);
+        entityManager.flush();
+        entityManager.clear();
+
+        var daily = todayTask(owner.getId(), pet.id(), date, feed.getId());
+        assertThat(daily.status()).isEqualTo(TodayTaskStatus.SKIPPED);
+        assertThat(daily.lastRecord().recordId()).isEqualTo(winner.getId());
+        assertThat(daily.lastRecord().firstPhoto()).isNull();
+        assertThat(daily.lastRecord().photoCount()).isZero();
+        assertThat(todayTask(owner.getId(), pet.id(), date.plusDays(1), feed.getId()).lastRecord().recordId())
+                .isEqualTo(followingDay.getId());
+        assertThat(todayQueryService.getForDate(owner.getId(), date).pets().getFirst().tasks())
+                .contains(daily);
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "PABOM_QUERY_BENCHMARK", matches = "1")
+    void measuresReadQueriesWithH2Statistics() throws Exception {
+        System.out.println("H2 " + jdbc.queryForObject("SELECT H2VERSION()", String.class));
+        for (int history : List.of(2, 120)) {
+            for (int petCount : List.of(1, 5, 10)) {
+                User account = user("benchmark", UserRole.USER);
+                List<Long> petIds = new ArrayList<>();
+                int activeCount = 0;
+                for (int index = 0; index < petCount; index++) {
+                    Long stageId = stage(List.of("JUVENILE", "ADULT", "UNKNOWN").get(index % 3)).getId();
+                    Long petId = petCommandService.create(account.getId(),
+                            command(UUID.randomUUID(), stageId, Certainty.CONFIRMED)).id();
+                    petIds.add(petId);
+                    for (Routine routine : routines.findAllByPetIdOrderByIdAsc(petId)) {
+                        if (!routine.isActive() || routine.getIntervalDays() == null) continue;
+                        activeCount++;
+                        Long photoId = saveTempRecordPhoto(account.getId());
+                        for (int day = 0; day < history; day++) {
+                            records.save(CareRecord.manual(account.getId(), petId, routine.getCareItemId(),
+                                    routine.getId(), UUID.randomUUID().toString(), "benchmark",
+                                    NOW.minus(Duration.ofDays(day)), TimePrecision.EXACT, null, null, null,
+                                    null, day == 0 ? photoId : null, NOW));
+                        }
+                    }
+                }
+                entityManager.flush();
+                jdbc.execute("ANALYZE");
+                System.out.printf(Locale.ROOT, "fixture pets=%d history=%d active=%d records=%d photos=%d%n",
+                        petCount, history, activeCount, activeCount * history, activeCount);
+                Long petId = petIds.getFirst();
+                String pet = "/api/v1/pets/" + petId;
+                String authorization = "Bearer " + tokens.issueAccessToken(account.getId(), Instant.now()).value();
+                for (String path : List.of("/api/v1/today?date=2026-11-01", pet + "/routines",
+                        "/api/v1/species/" + leopard.getId() + "/care-standards",
+                        "/api/v1/records?petId=" + petId, pet + "/photos", pet + "/photos/summary")) {
+                    measureRequests(path, authorization);
+                }
+                if (petCount == 10 && history == 120) {
+                    printReadPlans(account.getId(), petIds);
+                }
+            }
+        }
+    }
+
+    private void printReadPlans(Long userId, List<Long> petIds) {
+        Long petId = petIds.getFirst();
+        String ids = petIds.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        String routineIds = jdbc.queryForList("SELECT id FROM routines WHERE active AND interval_days IS NOT NULL "
+                        + "AND pet_id IN (" + ids + ") ORDER BY id", Long.class).stream()
+                .map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        String latest = """
+                SELECT candidate.id FROM care_records candidate
+                WHERE candidate.routine_id = routine.id AND candidate.user_id = ? AND candidate.deleted_at IS NULL
+                %s ORDER BY candidate.occurred_at DESC, candidate.id DESC FETCH FIRST 1 ROW ONLY
+                """;
+        String routineFilter = " FROM routines routine WHERE routine.id IN (" + routineIds + ")";
+        var from = OffsetDateTime.parse("2026-11-01T00:00:00+09:00");
+        var until = from.plusDays(1);
+        printPlan("today history before", "SELECT r.* FROM care_records r WHERE r.user_id = ? "
+                + "AND r.routine_id IN (" + routineIds + ") AND r.deleted_at IS NULL", userId);
+        String selected = "SELECT r.* FROM care_records r WHERE r.id IN (SELECT ("
+                + latest.formatted("") + ")" + routineFilter + " UNION SELECT ("
+                + latest.formatted("AND candidate.occurred_at >= ? AND candidate.occurred_at < ?")
+                + ")" + routineFilter + """
+                 AND EXISTS (SELECT 1 FROM care_records newer
+                             WHERE newer.user_id = ? AND newer.occurred_at >= ? AND newer.deleted_at IS NULL))
+                """;
+        printPlan("today latest and daily", selected, userId, userId, from, until, userId, until);
+        printPlan("today historical date", selected, userId, userId, from.minusDays(1), from, userId, from);
+        printPlan("today routines before", "SELECT * FROM routines WHERE pet_id IN (" + ids + ") AND active");
+        printPlan("today routines after", "SELECT * FROM routines WHERE pet_id IN (" + ids + ") ORDER BY id");
+        printPlan("pet routines", "SELECT * FROM routines WHERE pet_id = ? ORDER BY id", petId);
+        Long versionId = versions.findByVersionLabel("1.2").orElseThrow().getId();
+        Long juvenile = stage("JUVENILE").getId();
+        Long adult = stage("ADULT").getId();
+        Long itemId = items.findByCode("FEED").orElseThrow().getId();
+        String standardWhere = " FROM care_standards WHERE guideline_version_id = ? AND species_id = ?";
+        printPlan("standards before", "SELECT *" + standardWhere + " AND life_stage_id = ?",
+                versionId, leopard.getId(), juvenile);
+        printPlan("standards after", "SELECT *" + standardWhere + " AND life_stage_id IN (?, ?)",
+                versionId, leopard.getId(), juvenile, adult);
+        printPlan("environment standards", "SELECT * FROM care_environment_standards WHERE guideline_version_id = ? "
+                + "AND species_id = ? ORDER BY environment_code", versionId, leopard.getId());
+        String descriptions = "SELECT * FROM care_item_descriptions WHERE guideline_version_id = ? AND ";
+        printPlan("description specific before", descriptions + "species_id = ? AND care_item_id = ?",
+                versionId, leopard.getId(), itemId);
+        printPlan("description fallback before", descriptions + "species_id IS NULL AND care_item_id = ?",
+                versionId, itemId);
+        String itemIds = jdbc.queryForList("SELECT DISTINCT care_item_id FROM care_standards "
+                        + "WHERE guideline_version_id = ? AND species_id = ?", Long.class, versionId, leopard.getId())
+                .stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        printPlan("descriptions after", descriptions + "care_item_id IN (" + itemIds
+                + ") AND (species_id = ? OR species_id IS NULL)", versionId, leopard.getId());
+        String recordWhere = " FROM care_records WHERE user_id = ? AND pet_id = ? AND deleted_at IS NULL";
+        printPlan("records page", "SELECT *" + recordWhere
+                + " ORDER BY occurred_at DESC, id DESC FETCH FIRST 21 ROWS ONLY", userId, petId);
+        printPlan("records count before", "SELECT COUNT(id)" + recordWhere, userId, petId);
+        String albumFrom = """
+                FROM care_records r JOIN care_items i ON i.id = r.care_item_id
+                JOIN files f ON f.id = r.photo_file_id AND f.owner_id = r.user_id
+                JOIN pets p ON p.id = r.pet_id AND p.user_id = r.user_id
+                WHERE r.user_id = ? AND r.pet_id = ? AND r.deleted_at IS NULL AND p.deleted_at IS NULL
+                  AND f.purpose = 'RECORD_PHOTO' AND f.status = 'TEMP'
+                """;
+        printPlan("photos page", "SELECT r.*, i.*, f.storage_key, f.width, f.height " + albumFrom
+                + " ORDER BY r.occurred_at DESC, r.id DESC FETCH FIRST 31 ROWS ONLY", userId, petId);
+        printPlan("photos summary counts", "SELECT i.code, i.name, COUNT(r.id) " + albumFrom
+                + " GROUP BY i.code, i.name ORDER BY COUNT(r.id) DESC, i.code", userId, petId);
+        printPlan("photos summary recent", "SELECT r.*, i.*, f.storage_key, f.width, f.height " + albumFrom
+                + " ORDER BY r.occurred_at DESC, r.id DESC FETCH FIRST 5 ROWS ONLY", userId, petId);
+        printPlan("handover files", """
+                SELECT f.* FROM files f JOIN pets p ON p.id = f.album_pet_id AND p.user_id = f.owner_id
+                WHERE f.owner_id = ? AND f.album_pet_id = ? AND p.deleted_at IS NULL
+                  AND f.status = 'TEMP'
+                ORDER BY f.album_date DESC, f.id ASC
+                """, userId, petId);
+    }
+
+    private void printPlan(String name, String sql, Object... args) {
+        System.out.println("PLAN " + name);
+        System.out.println(jdbc.queryForObject("EXPLAIN " + sql, String.class, args));
+        System.out.println("ACTUAL " + name);
+        System.out.println(jdbc.queryForObject("EXPLAIN ANALYZE " + sql, String.class, args));
+    }
+
+    private Long saveTempRecordPhoto(Long ownerId) {
+        String key = "benchmark/" + UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO files (owner_id, purpose, content_type, size_bytes, width, height,
+                                   storage_key, status, temp_expires_at, created_at)
+                VALUES (?, 'RECORD_PHOTO', 'image/jpeg', 100, 10, 10, ?, 'TEMP', ?, ?)
+                """, ownerId, key, OffsetDateTime.ofInstant(NOW.plus(Duration.ofDays(1)), ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC));
+        return jdbc.queryForObject("SELECT id FROM files WHERE storage_key = ?", Long.class, key);
+    }
+
+    private void measureRequests(String path, String authorization) throws Exception {
+        int repetitions = 20;
+        var session = entityManager.unwrap(org.hibernate.Session.class);
+        var flushMode = session.getHibernateFlushMode();
+        session.setHibernateFlushMode(org.hibernate.FlushMode.MANUAL);
+        try {
+            for (int index = 0; index < 8; index++) request(path, authorization);
+            jdbc.execute("SET QUERY_STATISTICS TRUE");
+            long[] elapsed = new long[repetitions];
+            for (int index = 0; index < repetitions; index++) {
+                elapsed[index] = request(path, authorization);
+            }
+            Arrays.sort(elapsed);
+            var statistics = jdbc.query("""
+                    SELECT sql_statement, execution_count, cumulative_execution_time, cumulative_row_count
+                    FROM information_schema.query_statistics
+                    WHERE LOWER(sql_statement) LIKE 'select%'
+                      AND LOWER(sql_statement) NOT LIKE '%information_schema.query_statistics%'
+                    ORDER BY sql_statement
+                    """, (row, number) -> new QueryStats(row.getString(1), row.getLong(2),
+                            row.getDouble(3), row.getLong(4)));
+            System.out.printf(Locale.ROOT, "%s statements=%.2f sqlMs=%.3f apiMedianMs=%.3f rows=%.2f%n", path,
+                    statistics.stream().mapToLong(QueryStats::count).sum() / (double) repetitions,
+                    statistics.stream().mapToDouble(QueryStats::millis).sum() / repetitions,
+                    (elapsed[9] + elapsed[10]) / 2_000_000.0,
+                    statistics.stream().mapToLong(QueryStats::rows).sum() / (double) repetitions);
+            statistics.forEach(row -> System.out.printf(Locale.ROOT, "  %d %.3f %d %s%n",
+                    row.count(), row.millis(), row.rows(), row.sql()));
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+            session.setHibernateFlushMode(flushMode);
+        }
+    }
+
+    private long request(String path, String authorization) throws Exception {
+        entityManager.clear();
+        long start = System.nanoTime();
+        var result = mvc.perform(get(java.net.URI.create(path)).header("Authorization", authorization));
+        long elapsed = System.nanoTime() - start;
+        result.andExpect(status().isOk());
+        return elapsed;
+    }
+
+    private record QueryStats(String sql, long count, double millis, long rows) {}
 
     private CreatePetCommand command(UUID requestId, Long stageId, Certainty certainty) {
         return command(requestId, leopard.getId(), stageId, certainty);

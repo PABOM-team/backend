@@ -32,7 +32,9 @@ import java.security.MessageDigest;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.*;
@@ -214,16 +216,16 @@ public class RecordService {
         if (size < 1 || size > 50) throw error(AuthErrorCode.VALIDATION_FAILED);
         if (from != null && to != null && (from.isAfter(to) || ChronoUnit.DAYS.between(from, to) > 365))
             throw error(AuthErrorCode.VALIDATION_FAILED);
-        if (petId != null) ownedPet(userId, petId);
-        List<Long> activePetIds = pets.findActiveIdsByUserId(userId);
+        Pet requestedPet = petId == null ? null : ownedPet(userId, petId);
+        List<Long> activePetIds = requestedPet == null ? pets.findActiveIdsByUserId(userId) : List.of(petId);
         List<Long> itemIds = resolveItemIds(itemCodes, true);
         Cursor decoded = cursor == null || cursor.isBlank() ? null : decodeCursor(cursor);
         final List<Long> filterItemIds = itemIds;
         Specification<CareRecord> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("userId"), userId));
-            predicates.add(root.get("petId").in(activePetIds));
-            if (petId != null) predicates.add(cb.equal(root.get("petId"), petId));
+            predicates.add(petId == null ? root.get("petId").in(activePetIds)
+                    : cb.equal(root.get("petId"), petId));
             if (!filterItemIds.isEmpty()) predicates.add(root.get("careItemId").in(filterItemIds));
             if (recordType != null) predicates.add(cb.equal(root.get("recordType"), recordType));
             if (from != null) predicates.add(cb.greaterThanOrEqualTo(root.get("occurredAt"), from.atStartOfDay(KST).toInstant()));
@@ -234,11 +236,10 @@ public class RecordService {
                     cb.and(cb.equal(root.get("occurredAt"), decoded.occurredAt()), cb.lessThan(root.get("id"), decoded.id()))));
             return cb.and(predicates.toArray(Predicate[]::new));
         };
-        List<CareRecord> found = records.findAll(spec, PageRequest.of(0, size + 1,
-                Sort.by(Sort.Order.desc("occurredAt"), Sort.Order.desc("id")))).getContent();
-        boolean hasNext = found.size() > size;
-        List<CareRecord> page = hasNext ? found.subList(0, size) : found;
-        String next = hasNext ? encodeCursor(page.getLast()) : null;
+        Slice<CareRecord> slice = records.findBy(spec, query -> query.slice(PageRequest.of(0, size,
+                Sort.by(Sort.Order.desc("occurredAt"), Sort.Order.desc("id")))));
+        List<CareRecord> page = slice.getContent();
+        String next = slice.hasNext() ? encodeCursor(page.getLast()) : null;
         LastFeedingResponse lastFeeding = null;
         if (petId != null && decoded == null) {
             CareItem feeding = items.findByCodeAndActiveTrue("FEEDING").orElse(null);
@@ -246,7 +247,15 @@ public class RecordService {
                     .findFirstByUserIdAndPetIdAndCareItemIdAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(userId, petId, feeding.getId())
                     .map(r -> new LastFeedingResponse(petId, r.getId(), atKst(r.getOccurredAt()), r.getOutcome())).orElse(null);
         }
-        return new RecordListResponse(page.stream().map(this::toListItem).toList(), next, lastFeeding);
+        Map<Long, Pet> petsById = requestedPet == null ? pets.findAllById(page.stream()
+                        .map(CareRecord::getPetId).distinct().toList()).stream()
+                .collect(Collectors.toMap(Pet::getId, Function.identity())) : Map.of(petId, requestedPet);
+        Map<Long, CareItem> itemsById = items.findAllById(page.stream().map(CareRecord::getCareItemId)
+                        .distinct().toList()).stream()
+                .collect(Collectors.toMap(CareItem::getId, Function.identity()));
+        Map<Long, File> photoFiles = firstPhotoFiles(page);
+        return new RecordListResponse(page.stream().map(record -> toListItem(record, petsById.get(record.getPetId()),
+                itemsById.get(record.getCareItemId()), photoFiles)).toList(), next, lastFeeding);
     }
 
     private static final String HANDOVER_ALBUM_KIND = "HANDOVER";
@@ -465,18 +474,28 @@ public class RecordService {
                 record.getDeletedAt() == null ? null : atKst(record.getDeletedAt().plus(CareRecord.RESTORE_WINDOW)));
     }
 
-    public FirstPhotoResponse firstPhoto(CareRecord record) {
-        PhotoResponse photo = currentPhoto(record);
+    public Map<Long, File> firstPhotoFiles(Collection<CareRecord> records) {
+        return files.findAllById(records.stream().filter(record -> record.getDeletedAt() == null)
+                        .map(CareRecord::getPhotoFileId).filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(File::getId, Function.identity()));
+    }
+
+    public FirstPhotoResponse firstPhoto(CareRecord record, Map<Long, File> photoFiles) {
+        Long fileId = record.getPhotoFileId();
+        PhotoResponse photo = currentPhoto(record, fileId == null ? null : photoFiles.get(fileId));
         return photo == null ? null : new FirstPhotoResponse(photo.fileId(), photo.url());
     }
 
     private PhotoResponse currentPhoto(CareRecord record) {
-        if (record.getDeletedAt() == null && record.getPhotoFileId() != null) {
-            File file = files.findById(record.getPhotoFileId()).orElse(null);
-            if (file != null && file.getStatus() != FileStatus.DELETED
-                    && file.getPurpose() == FilePurpose.RECORD_PHOTO && file.getOwnerId().equals(record.getUserId())) {
-                return photo(file.getId(), file.getStorageKey());
-            }
+        File file = record.getDeletedAt() == null && record.getPhotoFileId() != null
+                ? files.findById(record.getPhotoFileId()).orElse(null) : null;
+        return currentPhoto(record, file);
+    }
+
+    private PhotoResponse currentPhoto(CareRecord record, File file) {
+        if (record.getDeletedAt() == null && file != null && file.getStatus() != FileStatus.DELETED
+                && file.getPurpose() == FilePurpose.RECORD_PHOTO && file.getOwnerId().equals(record.getUserId())) {
+            return photo(file.getId(), file.getStorageKey());
         }
         return null;
     }
@@ -485,11 +504,11 @@ public class RecordService {
         return new PhotoResponse(fileId, storage.createDownloadUrl(storageKey, RECORD_PHOTO_URL_VALIDITY));
     }
 
-    private RecordListItemResponse toListItem(CareRecord record) {
-        Pet pet = pets.findById(record.getPetId()).orElseThrow(() -> error(RecordErrorCode.RECORD_NOT_FOUND));
-        CareItem item = items.findById(record.getCareItemId()).orElseThrow(() -> error(RecordErrorCode.CARE_ITEM_INVALID));
+    private RecordListItemResponse toListItem(CareRecord record, Pet pet, CareItem item, Map<Long, File> photoFiles) {
+        if (pet == null) throw error(RecordErrorCode.RECORD_NOT_FOUND);
+        if (item == null) throw error(RecordErrorCode.CARE_ITEM_INVALID);
         String preview = preview(record.getMemo(), 40);
-        FirstPhotoResponse firstPhoto = firstPhoto(record);
+        FirstPhotoResponse firstPhoto = firstPhoto(record, photoFiles);
         return new RecordListItemResponse(record.getId(), record.getPetId(), pet.getName(), item.getCode(), item.getName(),
                 record.getRecordType(), atKst(record.getOccurredAt()), record.getTimePrecision(), atKst(record.getCreatedAt()),
                 record.getOutcome(), false, record.getValueNum(), item.getUnit(), summary(record, item), preview,

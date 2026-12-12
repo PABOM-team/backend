@@ -13,7 +13,7 @@ import jakarta.persistence.LockModeType;
 public interface RoutineJpaRepository extends JpaRepository<Routine, Long> {
     Optional<Routine> findByPetIdAndCareItemIdAndActiveTrue(Long petId, Long careItemId);
     List<Routine> findAllByPetIdOrderByIdAsc(Long petId);
-    List<Routine> findAllByPetIdInAndActiveTrue(Collection<Long> petIds);
+    List<Routine> findAllByPetIdInOrderByIdAsc(Collection<Long> petIds);
     boolean existsByPetIdAndCareItemIdIn(Long petId, Collection<Long> careItemIds);
     void deleteAllByPetIdIn(Iterable<Long> petIds);
     void deleteAllByPetId(Long petId);
