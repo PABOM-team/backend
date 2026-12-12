@@ -4,13 +4,11 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pabom.backend.careguideline.application.result.TodayEmptyReason;
-import com.pabom.backend.careguideline.application.result.PetRoutineResult;
 import com.pabom.backend.careguideline.application.result.TodayResult;
 import com.pabom.backend.careguideline.application.result.TodayTaskStatus;
-import com.pabom.backend.careguideline.domain.entity.CareItemCodeMapping;
-import com.pabom.backend.careguideline.infrastructure.persistence.CareItemCodeMappingJpaRepository;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.file.application.service.PhotoUsageService;
+import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.record.application.service.RecordService;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.pet.domain.error.PetErrorCode;
@@ -33,7 +31,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -57,7 +54,6 @@ public class TodayQueryService {
     private final RoutineJpaRepository routines;
     private final CareRecordJpaRepository records;
     private final CareItemJpaRepository careItems;
-    private final CareItemCodeMappingJpaRepository mappings;
     private final SpeciesJpaRepository species;
     private final RoutineDueDateCalculator dueDates;
     private final Clock clock;
@@ -81,27 +77,35 @@ public class TodayQueryService {
         List<Pet> ownedPets = ownedActivePets(userId, petId);
         if (ownedPets.isEmpty()) return empty(date, TodayEmptyReason.NO_PETS);
 
-        Map<Long, Pet> petById = ownedPets.stream().collect(Collectors.toMap(Pet::getId, Function.identity()));
-        List<Routine> activeRoutines = routines.findAllByPetIdInAndActiveTrue(petById.keySet()).stream()
-                .filter(routine -> routine.getIntervalDays() != null)
+        List<Routine> allRoutines = routines.findAllByPetIdInOrderByIdAsc(
+                ownedPets.stream().map(Pet::getId).toList());
+        List<Routine> activeRoutines = allRoutines.stream()
+                .filter(routine -> routine.isActive() && routine.getIntervalDays() != null)
                 .toList();
         Map<Long, CareRecord> todayRecordByRoutine = new HashMap<>();
         Map<Long, CareRecord> latestRecordByRoutine = new HashMap<>();
         if (!activeRoutines.isEmpty()) {
             Collection<Long> routineIds = activeRoutines.stream().map(Routine::getId).toList();
-            for (CareRecord record : records.findAllByUserIdAndRoutineIdInAndDeletedAtIsNull(userId, routineIds)) {
+            var from = date.atStartOfDay(RoutineDueDateCalculator.SERVICE_ZONE).toInstant();
+            var until = date.plusDays(1).atStartOfDay(RoutineDueDateCalculator.SERVICE_ZONE).toInstant();
+            for (CareRecord record : records.findLatestAndDailyByUserIdAndRoutineIds(userId, routineIds, from, until)) {
                 latestRecordByRoutine.merge(record.getRoutineId(), record, this::laterRecord);
                 if (dueDates.toServiceDate(record.getOccurredAt()).equals(date)) {
-                    todayRecordByRoutine.merge(record.getRoutineId(), record, this::laterRecord);
+                    todayRecordByRoutine.put(record.getRoutineId(), record);
                 }
             }
         }
 
-        ItemContext itemContext = itemContext(activeRoutines);
-        Map<Long, String> defaultFoodNameByRoutine = ownedPets.stream()
-                .flatMap(pet -> petRoutineQueryService.get(userId, pet.getId()).stream())
-                .filter(result -> result.foodName() != null && !result.foodName().isBlank())
-                .collect(Collectors.toMap(PetRoutineResult::routineId, PetRoutineResult::foodName));
+        var itemMappings = petRoutineQueryService.itemMappings(allRoutines);
+        Set<Long> itemIds = activeRoutines.stream().map(itemMappings::canonicalItemId).collect(Collectors.toSet());
+        Map<Long, CareItem> itemsById = careItems.findAllById(itemIds).stream()
+                .collect(Collectors.toMap(CareItem::getId, Function.identity()));
+        Map<Long, String> defaultFoodNameByRoutine = petRoutineQueryService.defaultFoodNames(
+                ownedPets, allRoutines, itemMappings);
+        Map<Long, File> photoFiles = includePhotos ? recordService.firstPhotoFiles(activeRoutines.stream()
+                .map(Routine::getId)
+                .map(id -> todayRecordByRoutine.getOrDefault(id, latestRecordByRoutine.get(id)))
+                .filter(Objects::nonNull).toList()) : Map.of();
         Map<Long, Species> speciesById = species.findAllById(
                         ownedPets.stream().map(Pet::getSpeciesId).distinct().toList()).stream()
                 .collect(Collectors.toMap(Species::getId, Function.identity()));
@@ -110,9 +114,9 @@ public class TodayQueryService {
         LocalDate nextUpcomingDate = null;
 
         for (Routine routine : activeRoutines) {
-            CareItem item = itemContext.item(routine);
+            CareItem item = itemsById.get(itemMappings.canonicalItemId(routine));
             if (item == null) continue;
-            String code = itemContext.code(routine, item);
+            String code = itemMappings.code(routine, item);
             CareRecord latestRecord = latestRecordByRoutine.get(routine.getId());
             LocalDate nextDueDate = routine.getNextDueAt() != null ? dueDates.toServiceDate(routine.getNextDueAt())
                     : latestRecord == null ? routine.getStartDate() : null;
@@ -153,7 +157,7 @@ public class TodayQueryService {
                     new TodayResult.Task(routine.getId(), code, item.getName(), status, taskDueDate,
                             routine.getPostponedBaseDue(), overdueDays, item.getGuidelineRecordType(),
                             item.getUnit(), foodName(code, routine, todayRecord, defaultFoodNameByRoutine),
-                            lastRecord(last, item, includePhotos)));
+                            lastRecord(last, item, photoFiles)));
         }
 
         Comparator<TodayResult.Task> taskOrder = Comparator
@@ -200,29 +204,15 @@ public class TodayQueryService {
         return allowed ? requestedDate : today;
     }
 
-    private ItemContext itemContext(List<Routine> routines) {
-        List<CareItemCodeMapping> allMappings = mappings.findAll();
-        Map<Long, CareItemCodeMapping> byLegacy = allMappings.stream()
-                .collect(Collectors.toMap(CareItemCodeMapping::getLegacyCareItemId, Function.identity()));
-        Set<Long> ids = routines.stream().map(routine -> {
-            CareItemCodeMapping mapping = byLegacy.get(routine.getCareItemId());
-            return mapping != null && mapping.getGuidelineCareItemId() != null
-                    ? mapping.getGuidelineCareItemId() : routine.getCareItemId();
-        }).collect(Collectors.toSet());
-        Map<Long, CareItem> byId = careItems.findAllById(ids).stream()
-                .collect(Collectors.toMap(CareItem::getId, Function.identity()));
-        return new ItemContext(byLegacy, byId);
-    }
-
     private TodayTaskStatus statusOf(CareRecord record, CareItem item) {
         if (record.getRecordType() == RecordType.SKIPPED) return TodayTaskStatus.SKIPPED;
         if (item.isOutcomeAllowed() && record.getOutcome() == null) return TodayTaskStatus.NEEDS_RESULT;
         return TodayTaskStatus.DONE;
     }
 
-    private TodayResult.LastRecord lastRecord(CareRecord record, CareItem item, boolean includePhotos) {
+    private TodayResult.LastRecord lastRecord(CareRecord record, CareItem item, Map<Long, File> photoFiles) {
         if (record == null) return null;
-        var firstPhoto = includePhotos ? recordService.firstPhoto(record) : null;
+        var firstPhoto = record.getPhotoFileId() == null ? null : recordService.firstPhoto(record, photoFiles);
         return new TodayResult.LastRecord(record.getId(), record.getRecordType(),
                 OffsetDateTime.ofInstant(record.getOccurredAt(), RoutineDueDateCalculator.SERVICE_ZONE),
                 record.getOutcome(), record.getValueNum(), item.getUnit(), firstPhoto, firstPhoto == null ? 0 : 1);
@@ -282,17 +272,4 @@ public class TodayQueryService {
                 reason, null, List.of());
     }
 
-    private record ItemContext(Map<Long, CareItemCodeMapping> byLegacy, Map<Long, CareItem> byId) {
-        CareItem item(Routine routine) {
-            CareItemCodeMapping mapping = byLegacy.get(routine.getCareItemId());
-            Long id = mapping != null && mapping.getGuidelineCareItemId() != null
-                    ? mapping.getGuidelineCareItemId() : routine.getCareItemId();
-            return byId.get(id);
-        }
-
-        String code(Routine routine, CareItem item) {
-            CareItemCodeMapping mapping = byLegacy.get(routine.getCareItemId());
-            return mapping == null ? item.getCode() : mapping.getGuidelineItemCode();
-        }
-    }
 }

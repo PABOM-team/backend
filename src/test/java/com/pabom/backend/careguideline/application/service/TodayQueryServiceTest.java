@@ -6,7 +6,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pabom.backend.careguideline.infrastructure.persistence.CareItemCodeMappingJpaRepository;
 import com.pabom.backend.pet.domain.repository.PetRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareItemJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
@@ -30,7 +29,7 @@ class TodayQueryServiceTest {
         when(environment.acceptsProfiles(any(Profiles.class))).thenReturn(false);
         TodayQueryService service = new TodayQueryService(pets, mock(RoutineJpaRepository.class),
                 mock(CareRecordJpaRepository.class), mock(CareItemJpaRepository.class),
-                mock(CareItemCodeMappingJpaRepository.class), mock(SpeciesJpaRepository.class),
+                mock(SpeciesJpaRepository.class),
                 new RoutineDueDateCalculator(),
                 Clock.fixed(Instant.parse("2026-11-02T15:30:00Z"), ZoneOffset.UTC), environment,
                 mock(PetRoutineQueryService.class), new ObjectMapper(),

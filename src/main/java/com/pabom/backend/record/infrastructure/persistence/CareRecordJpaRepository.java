@@ -83,8 +83,30 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
     Optional<CareRecord> findFirstByUserIdAndRoutineIdAndRecordTypeAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(
             Long userId, Long routineId, RecordType recordType);
 
-    List<CareRecord> findAllByUserIdAndRoutineIdInAndDeletedAtIsNull(
-            Long userId, Collection<Long> routineIds);
+    // 조회일 이후 유효 기록이 없으면 최신 기록만으로 조회일의 최신 기록도 판별할 수 있다.
+    // 두 후보는 한 쿼리에서 선택해 동일한 스냅샷을 사용한다.
+    @Query("""
+            select r from CareRecord r where r.id in (
+                select (
+                    select latest.id from CareRecord latest
+                    where latest.routineId = routine.id and latest.userId = :userId and latest.deletedAt is null
+                    order by latest.occurredAt desc, latest.id desc limit 1
+                ) from Routine routine where routine.id in :routineIds
+                union
+                select (
+                    select daily.id from CareRecord daily
+                    where daily.routineId = routine.id and daily.userId = :userId and daily.deletedAt is null
+                      and daily.occurredAt >= :from and daily.occurredAt < :until
+                    order by daily.occurredAt desc, daily.id desc limit 1
+                ) from Routine routine where routine.id in :routineIds
+                  and exists (
+                      select 1 from CareRecord newer where newer.userId = :userId
+                        and newer.occurredAt >= :until and newer.deletedAt is null
+                  )
+            )
+            """)
+    List<CareRecord> findLatestAndDailyByUserIdAndRoutineIds(
+            Long userId, Collection<Long> routineIds, Instant from, Instant until);
 
     boolean existsByRoutineIdAndDeletedAtIsNull(Long routineId);
 

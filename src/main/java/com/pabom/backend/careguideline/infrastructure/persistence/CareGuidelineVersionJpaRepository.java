@@ -22,6 +22,6 @@ public interface CareGuidelineVersionJpaRepository extends JpaRepository<CareGui
 
     Optional<CareGuidelineVersion> findFirstByStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(
             GuidelineVersionStatus status, LocalDate effectiveFrom);
-    List<CareGuidelineVersion> findAllByStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(
+    List<CareGuidelineVersion> findTop2ByStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescIdDesc(
             GuidelineVersionStatus status, LocalDate effectiveFrom);
 }
