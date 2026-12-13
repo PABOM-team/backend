@@ -11,8 +11,12 @@ import com.pabom.backend.record.domain.entity.CareItem;
 import com.pabom.backend.record.domain.entity.Routine;
 import com.pabom.backend.record.domain.type.CycleSource;
 import com.pabom.backend.record.infrastructure.persistence.CareItemJpaRepository;
+import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
+import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository.LatestRoutineOccurrence;
 import com.pabom.backend.record.infrastructure.persistence.RoutineJpaRepository;
 import com.pabom.backend.species.domain.entity.LifeStage;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.function.Function;
@@ -32,6 +36,9 @@ public class PetRoutineQueryService {
     private final CareGuidelineVersionJpaRepository versions;
     private final CareStandardJpaRepository standards;
     private final ApplicableCareGuidelineService applicableGuidelines;
+    private final CareRecordJpaRepository records;
+    private final RoutineDueDateCalculator dueDates;
+    private final Clock clock;
 
     public List<PetRoutineResult> get(Long userId, Long petId) {
         Pet pet = pets.findByIdAndUserId(petId, userId)
@@ -60,6 +67,14 @@ public class PetRoutineQueryService {
                                 standard.getSpeciesId(), standard.getLifeStageId(), standard.getCareItemId()),
                                 Function.identity()));
         var descriptions = applicableGuidelines.descriptions(versionIds, pet.getSpeciesId(), itemIds);
+        List<Long> activeRoutineIds = deduplicated.values().stream()
+                .filter(routine -> routine.isActive() && routine.getIntervalDays() != null)
+                .map(Routine::getId).toList();
+        Map<Long, Instant> latestOccurredAt = activeRoutineIds.isEmpty() ? Map.of()
+                : records.findLatestRoutineOccurrences(userId, activeRoutineIds).stream()
+                        .collect(Collectors.toMap(LatestRoutineOccurrence::getRoutineId,
+                                LatestRoutineOccurrence::getOccurredAt));
+        var today = dueDates.toServiceDate(clock.instant());
 
         return deduplicated.entrySet().stream().map(entry -> {
             Routine routine = entry.getValue();
@@ -77,13 +92,14 @@ public class PetRoutineQueryService {
             String code = itemMappings.code(routine, item);
             String name = item == null ? null : item.getName();
             CareGuidelineVersion version = versionId == null ? null : versionById.get(versionId);
+            Instant effectiveDueAt = dueDates.effectiveDueAt(routine, latestOccurredAt.get(routine.getId()), today);
             return new PetRoutineResult(routine.getId(), petId, code, name, routine.isActive(), interval,
                     routine.getCycleSource() == null ? CycleSource.USER_CUSTOM : routine.getCycleSource(),
                     custom || standard == null ? null : standard.getDefaultCycleDays(),
                     custom || standard == null ? null : standard.getMinDays(),
                     custom || standard == null ? null : standard.getMaxDays(), outOfRange,
-                    routine.getNextDueAt() == null ? null : OffsetDateTime.ofInstant(
-                            routine.getNextDueAt(), ApplicableCareGuidelineService.SERVICE_ZONE),
+                    effectiveDueAt == null ? null : OffsetDateTime.ofInstant(
+                            effectiveDueAt, RoutineDueDateCalculator.SERVICE_ZONE),
                     routine.getStartDate(),
                     version == null ? null : version.getVersionLabel(),
                     standard == null ? item == null ? null : item.getGuidelineRecordType() : standard.getRecordType(),

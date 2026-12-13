@@ -16,7 +16,7 @@ public class PostponeRoutineRequest {
         this.postponeToSet = true;
     }
 
-    @Schema(description = "미룰 날짜. 일반 미루기는 Asia/Seoul 기준 오늘보다 뒤이면서 오늘로부터 30일 미만이고, 현재 예정일보다 뒤여야 합니다. null은 기존 미루기 취소를 의미합니다.",
+    @Schema(description = "미룰 날짜. Asia/Seoul 기준 내일부터 29일 이내이며 현재 회차의 예정일보다 뒤여야 합니다. null은 기존 미루기 취소를 의미합니다.",
             example = "2026-11-25", type = "string", format = "date",
             requiredMode = Schema.RequiredMode.REQUIRED, nullable = true)
     public LocalDate getPostponeTo() { return postponeTo; }

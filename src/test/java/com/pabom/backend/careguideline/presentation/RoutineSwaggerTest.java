@@ -68,4 +68,19 @@ class RoutineSwaggerTest {
                 .andExpect(jsonPath("$.paths['/api/v1/routines/{routineId}/reset'].post.responses['404'].content['application/json'].examples.CARE_STANDARD_NOT_FOUND.value.error.code")
                         .value("CARE_STANDARD_NOT_FOUND"));
     }
+
+    @Test
+    void documentsRecurringDatesInTodayRoutineDetailsAndPostponementCancellation() throws Exception {
+        String today = "$.paths['/api/v1/today'].get.responses['200'].content['application/json'].example.success.data";
+        String details = "$.paths['/api/v1/pets/{petId}/routines'].get.responses['200'].content['application/json']"
+                + ".examples['조회 성공'].value.success.data[0]";
+        String cancelled = "$.paths['/api/v1/routines/{routineId}/postpone'].post.responses['200'].content['application/json']"
+                + ".examples['반복 회차 이후 미루기 취소'].value.success.data.routine";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(today + ".pets[0].tasks[0].dueDate").value("2026-12-08"))
+                .andExpect(jsonPath(today + ".nextUpcoming.dueDate").value("2026-12-15"))
+                .andExpect(jsonPath(details + ".nextDueAt").value("2026-12-07T12:00:00+09:00"))
+                .andExpect(jsonPath(cancelled + ".nextDueOn").value("2026-11-28"))
+                .andExpect(jsonPath(cancelled + ".postponedTo").isEmpty());
+    }
 }

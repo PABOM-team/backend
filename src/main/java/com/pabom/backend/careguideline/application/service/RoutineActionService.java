@@ -134,14 +134,19 @@ public class RoutineActionService {
         Context context = ownedActiveContext(userId, routineId);
         Routine routine = context.routine();
         Instant now = clock.instant();
-        LocalDate currentDue = routine.getNextDueAt() == null ? null : dueDates.toServiceDate(routine.getNextDueAt());
+        LocalDate today = dueDates.toServiceDate(now);
+        var latest = records.findFirstByUserIdAndRoutineIdAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(
+                userId, routineId);
+        Instant latestOccurredAt = latest.map(CareRecord::getOccurredAt).orElse(null);
+        Instant effective = dueDates.effectiveDueAt(routine, latestOccurredAt, today);
+        LocalDate currentDue = effective == null ? null : dueDates.toServiceDate(effective);
 
         if (request.getPostponeTo() == null) {
             if (routine.getPostponedBaseDue() == null) {
                 boolean completed = postponements.findFirstByRoutineIdOrderByIdDesc(routineId)
                         .filter(event -> event.getEventType() == PostponementEventType.POSTPONED)
-                        .filter(event -> records.findFirstByUserIdAndRoutineIdAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(userId, routineId)
-                                .map(record -> record.getCreatedAt().isAfter(event.getCreatedAt())).orElse(false))
+                        .filter(event -> latest.map(record -> record.getCreatedAt().isAfter(event.getCreatedAt()))
+                                .orElse(false))
                         .isPresent();
                 throw new BusinessException(completed ? RoutineErrorCode.POSTPONEMENT_CYCLE_COMPLETED
                         : RoutineErrorCode.POSTPONEMENT_NOT_FOUND);
@@ -151,10 +156,10 @@ public class RoutineActionService {
                     PostponementEventType.CANCELLED, now));
             routine.cancelPostponement(dueDates.toDateOnlyInstant(base), now);
             routines.save(routine);
-            return postponeResult(routine);
+            Instant restored = dueDates.effectiveDueAt(routine, latestOccurredAt, today);
+            return postponeResult(routine, dueDates.toServiceDate(restored));
         }
 
-        LocalDate today = LocalDate.now(clock.withZone(KST));
         LocalDate postponeTo = request.getPostponeTo();
         if (!postponeTo.isAfter(today) || !postponeTo.isBefore(today.plusDays(30))
                 || currentDue == null || !postponeTo.isAfter(currentDue))
@@ -166,7 +171,7 @@ public class RoutineActionService {
         routines.save(routine);
         serverEvents.record(EventType.TASK_DEFERRED, userId, now,
                 Map.of("item_code", context.item().getCode(), "type", "postpone"));
-        return postponeResult(routine);
+        return postponeResult(routine, postponeTo);
     }
 
     private Context ownedActiveContext(Long userId, Long routineId) {
@@ -266,8 +271,7 @@ public class RoutineActionService {
                 new RoutineActionResult.RoutineState(routine.getId(), routine.getLastDoneOn(),
                         routine.getNextDueAt() == null ? null : dueDates.toServiceDate(routine.getNextDueAt())), status);
     }
-    private RoutinePostponeResult postponeResult(Routine routine) {
-        LocalDate next = routine.getNextDueAt() == null ? null : dueDates.toServiceDate(routine.getNextDueAt());
+    private RoutinePostponeResult postponeResult(Routine routine, LocalDate next) {
         return new RoutinePostponeResult(new RoutinePostponeResult.RoutineState(routine.getId(), next,
                 routine.getPostponedBaseDue(), routine.getPostponedBaseDue() == null ? null : next,
                 routine.getPostponedAt() == null ? null : OffsetDateTime.ofInstant(routine.getPostponedAt(), KST)));

@@ -15,11 +15,14 @@ import com.pabom.backend.record.domain.error.*;
 import com.pabom.backend.record.domain.type.*;
 import com.pabom.backend.record.application.service.RecordService;
 import com.pabom.backend.record.infrastructure.persistence.*;
+import com.pabom.backend.record.presentation.request.UpdateRecordRequest;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -40,6 +43,7 @@ class RoutineActionServiceIntegrationTest {
     @Autowired RoutineActionService service;
     @Autowired RecordService recordService;
     @Autowired TodayQueryService todayService;
+    @Autowired PetRoutineQueryService petRoutineQueryService;
     @Autowired RoutineJpaRepository routines;
     @Autowired CareRecordJpaRepository records;
     @Autowired RoutinePostponementEventJpaRepository postponements;
@@ -289,30 +293,160 @@ class RoutineActionServiceIntegrationTest {
         assertThat(postponements.count()).isEqualTo(historyCountBeforeFailure);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "1, 0, DUE, 0, , 1",
+            "1, 1, DUE, 1, , 2",
+            "1, 2, DUE, 2, , 3",
+            "3, 2, OVERDUE, 0, 2, 3",
+            "3, 3, DUE, 3, , 6",
+            "7, -1, , , , 0",
+            "7, 0, DUE, 0, , 7",
+            "7, 1, OVERDUE, 0, 1, 7",
+            "7, 6, OVERDUE, 0, 6, 7",
+            "7, 7, DUE, 7, , 14",
+            "7, 8, OVERDUE, 7, 1, 14",
+            "7, 13, OVERDUE, 7, 6, 14",
+            "7, 14, DUE, 14, , 21",
+            "14, 6, OVERDUE, 0, 6, 14",
+            "14, 7, , , , 14",
+            "14, 13, , , , 14",
+            "14, 14, DUE, 14, , 28",
+            "14, 20, OVERDUE, 14, 6, 28",
+            "14, 21, , , , 28",
+            "14, 27, , , , 28",
+            "14, 28, DUE, 28, , 42",
+            "30, 60, DUE, 60, , 90"
+    })
+    void displaysOnlyTheCurrentOccurrenceWithinSevenDaysAndReportsTheNext(
+            int interval, int queryOffset, TodayTaskStatus status, Integer dueOffset,
+            Integer overdueDays, int nextOffset) {
+        LocalDate base = LocalDate.of(2026, 12, 1);
+        Instant storedDue = dueDates.toDateOnlyInstant(base);
+        routine.customize(interval, true, base, true, storedDue, true, null, null, clock.instant());
+        routines.saveAndFlush(routine);
+        Routine before = routines.findById(routine.getId()).orElseThrow();
+        var result = todayService.get(owner.getId(), pet.getId(), base.plusDays(queryOffset));
+
+        var tasks = result.pets().stream().flatMap(group -> group.tasks().stream()).toList();
+        if (status == null) {
+            assertThat(tasks).isEmpty();
+            assertThat(result.emptyReason()).isEqualTo(TodayEmptyReason.NOTHING_DUE);
+        } else {
+            assertThat(tasks).singleElement().satisfies(task -> {
+                assertThat(task.routineId()).isEqualTo(routine.getId());
+                assertThat(task.status()).isEqualTo(status);
+                assertThat(task.dueDate()).isEqualTo(base.plusDays(dueOffset));
+                assertThat(task.overdueDays()).isEqualTo(overdueDays);
+                assertThat(task.lastRecord()).isNull();
+            });
+        }
+        assertThat(result.nextUpcoming().routineId()).isEqualTo(routine.getId());
+        assertThat(result.nextUpcoming().dueDate()).isEqualTo(base.plusDays(nextOffset));
+        assertThat(routines.findById(routine.getId()).orElseThrow()).usingRecursiveComparison().isEqualTo(before);
+        assertThat(records.count()).isZero();
+        assertThat(loginEvents.count()).isZero();
+        assertThat(postponements.count()).isZero();
+    }
+
     @Test
-    void todayShowsOnlyIncompleteDueDatesFromZeroThroughSixDaysAndUsesPostponedDate() {
-        Routine stored = routines.findById(routine.getId()).orElseThrow();
-        stored.updateNextDueAt(dueDates.toDateOnlyInstant(today.minusDays(6)), clock.instant());
-        routines.saveAndFlush(stored);
-        TodayResult sixDays = todayService.get(owner.getId(), pet.getId(), today);
-        assertThat(sixDays.summary().overdueCount()).isEqualTo(1);
-        assertThat(sixDays.pets().getFirst().tasks().getFirst().overdueDays()).isEqualTo(6);
-
-        stored.updateNextDueAt(dueDates.toDateOnlyInstant(today.minusDays(7)), clock.instant());
-        routines.saveAndFlush(stored);
-        TodayResult sevenDays = todayService.get(owner.getId(), pet.getId(), today);
-        assertThat(sevenDays.pets()).isEmpty();
-        assertThat(sevenDays.summary().overdueCount()).isZero();
-        assertThat(routines.findById(routine.getId()).orElseThrow().getNextDueAt())
-                .isEqualTo(dueDates.toDateOnlyInstant(today.minusDays(7)));
-
-        service.postpone(owner.getId(), routine.getId(), postpone(today.plusDays(1)));
-        TodayResult postponed = todayService.get(owner.getId(), pet.getId(), today.plusDays(1));
-        assertThat(postponed.summary().dueCount()).isEqualTo(1);
-        assertThat(postponed.pets().getFirst().tasks().getFirst()).satisfies(task -> {
-            assertThat(task.status()).isEqualTo(TodayTaskStatus.DUE);
-            assertThat(task.originalDueDate()).isEqualTo(today.minusDays(7));
+    void switchesOccurrenceAtSeoulMidnight() {
+        LocalDate midnight = LocalDate.of(2026, 12, 8);
+        updateCurrentDue(midnight.minusDays(3));
+        adjustableClock.setInstant(Instant.parse("2026-12-07T14:59:59Z"));
+        var before = todayService.get(owner.getId(), pet.getId(), null);
+        assertThat(before.pets().getFirst().tasks()).singleElement().satisfies(task -> {
+            assertThat(task.status()).isEqualTo(TodayTaskStatus.OVERDUE);
+            assertThat(task.dueDate()).isEqualTo(midnight.minusDays(3));
+            assertThat(task.overdueDays()).isEqualTo(2);
         });
+        adjustableClock.setInstant(Instant.parse("2026-12-07T15:00:00Z"));
+        var after = todayService.get(owner.getId(), pet.getId(), null);
+        assertThat(after.date()).isEqualTo(midnight);
+        assertThat(after.pets().getFirst().tasks()).singleElement().satisfies(task -> {
+            assertThat(task.status()).isEqualTo(TodayTaskStatus.DUE);
+            assertThat(task.dueDate()).isEqualTo(midnight);
+        });
+    }
+
+    @Test
+    void skipAfterSeveralCyclesClearsPostponementAndReplaysTheSameRecord() {
+        updateCurrentDue(today.minusDays(14));
+        service.postpone(owner.getId(), routine.getId(), postpone(today.plusDays(1)));
+        var request = new SkipRoutineRequest(UUID.randomUUID(), today, SkipReasonCode.SCHEDULE, null);
+        var skipped = service.skip(owner.getId(), routine.getId(), request);
+        long eventsAfterSkip = loginEvents.count();
+        var replay = service.skip(owner.getId(), routine.getId(), request);
+
+        assertThat(replay).isEqualTo(skipped);
+        assertThat(skipped.routine().nextDueOn()).isEqualTo(today.plusDays(3));
+        assertThat(todayTask().status()).isEqualTo(TodayTaskStatus.SKIPPED);
+        assertThat(todayTask().originalDueDate()).isNull();
+        assertThat(routines.findById(routine.getId()).orElseThrow().getPostponedAt()).isNull();
+        assertThat(records.count()).isEqualTo(1);
+        assertThat(loginEvents.count()).isEqualTo(eventsAfterSkip);
+    }
+
+    @Test
+    void recalculatesRecurringDatesAfterRecordCorrectionDeletionAndRestoration() {
+        LocalDate start = today.minusDays(29);
+        routine.customize(7, true, start, true, dueDates.toDateOnlyInstant(start), true,
+                null, null, clock.instant());
+        routines.saveAndFlush(routine);
+        var completed = service.complete(owner.getId(), routine.getId(), completeRequest(today.minusDays(20)));
+        assertThat(completed.routine().nextDueOn()).isEqualTo(today.minusDays(13));
+        assertThat(todayTask().dueDate()).isEqualTo(today.minusDays(6));
+
+        UpdateRecordRequest correction = new UpdateRecordRequest();
+        correction.setRevisionNo(1);
+        correction.setOccurredAt(completeRequest(today.minusDays(16)).occurredAt());
+        var corrected = recordService.update(owner.getId(), completed.record().id(), correction);
+        assertThat(corrected.routineUpdated().nextDueAt().toLocalDate()).isEqualTo(today.minusDays(9));
+        assertThat(todayTask().dueDate()).isEqualTo(today.minusDays(2));
+
+        var deleted = recordService.delete(owner.getId(), completed.record().id());
+        assertThat(deleted.routineUpdated().nextDueAt().toLocalDate()).isEqualTo(start);
+        assertThat(todayTask().dueDate()).isEqualTo(today.minusDays(1));
+        assertThat(todayTask().lastRecord()).isNull();
+
+        var restored = recordService.restore(owner.getId(), completed.record().id());
+        assertThat(restored.routineUpdated().nextDueAt()).isEqualTo(corrected.routineUpdated().nextDueAt());
+        assertThat(todayTask().dueDate()).isEqualTo(today.minusDays(2));
+        assertThat(todayTask().lastRecord().recordId()).isEqualTo(completed.record().id());
+        assertThat(petRoutineQueryService.get(owner.getId(), pet.getId())).singleElement()
+                .satisfies(detail -> assertThat(detail.nextDueAt().toLocalDate()).isEqualTo(today.minusDays(2)));
+    }
+
+    @Test
+    void postponesFromTheEffectiveOccurrenceAndCancelsAfterSeveralPostponedCycles() {
+        updateCurrentDue(today.minusDays(7));
+        LocalDate original = today.minusDays(1);
+        LocalDate postponed = today.plusDays(1);
+        var response = service.postpone(owner.getId(), routine.getId(), postpone(postponed));
+        assertThat(response.routine().baseDueOn()).isEqualTo(original);
+        assertThat(todayService.get(owner.getId(), pet.getId(), today).pets()).isEmpty();
+
+        LocalDate date = postponed.plusDays(9);
+        adjustableClock.setInstant(dueDates.toDateOnlyInstant(date));
+        assertThat(todayService.get(owner.getId(), pet.getId(), date).pets().getFirst().tasks())
+                .singleElement().satisfies(task -> {
+                    assertThat(task.status()).isEqualTo(TodayTaskStatus.DUE);
+                    assertThat(task.dueDate()).isEqualTo(date);
+                    assertThat(task.originalDueDate()).isEqualTo(original);
+                });
+        assertThat(petRoutineQueryService.get(owner.getId(), pet.getId())).singleElement()
+                .satisfies(detail -> assertThat(detail.nextDueAt().toLocalDate()).isEqualTo(date));
+        var cancelled = service.postpone(owner.getId(), routine.getId(), postpone(null));
+        assertThat(cancelled.routine().nextDueOn()).isEqualTo(date.minusDays(2));
+        assertThat(cancelled.routine().baseDueOn()).isNull();
+        assertThat(routines.findById(routine.getId()).orElseThrow().getNextDueAt())
+                .isEqualTo(dueDates.toDateOnlyInstant(original));
+        assertThat(todayService.get(owner.getId(), pet.getId(), date).pets().getFirst().tasks())
+                .singleElement().satisfies(task -> {
+                    assertThat(task.status()).isEqualTo(TodayTaskStatus.OVERDUE);
+                    assertThat(task.dueDate()).isEqualTo(cancelled.routine().nextDueOn());
+                    assertThat(task.originalDueDate()).isNull();
+                });
     }
 
     private PostponeRoutineRequest postpone(LocalDate date) {

@@ -118,19 +118,14 @@ public class TodayQueryService {
             if (item == null) continue;
             String code = itemMappings.code(routine, item);
             CareRecord latestRecord = latestRecordByRoutine.get(routine.getId());
-            LocalDate nextDueDate = routine.getNextDueAt() != null ? dueDates.toServiceDate(routine.getNextDueAt())
-                    : latestRecord == null ? routine.getStartDate() : null;
-            if (latestRecord != null) {
-                LocalDate handledDate = dueDates.toServiceDate(latestRecord.getOccurredAt());
-                if (nextDueDate == null || !nextDueDate.isAfter(handledDate)) {
-                    nextDueDate = handledDate.plusDays(routine.getIntervalDays());
-                }
-            }
-            if (nextDueDate != null && nextDueDate.isAfter(date)
-                    && (nextUpcomingDate == null || nextDueDate.isBefore(nextUpcomingDate)
-                    || nextDueDate.equals(nextUpcomingDate) && routine.getId() < nextUpcoming.routineId())) {
-                nextUpcomingDate = nextDueDate;
-                nextUpcoming = new TodayResult.NextUpcoming(routine.getId(), routine.getPetId(), code, nextDueDate);
+            var baseAt = dueDates.scheduleBaseAt(routine, latestRecord == null ? null : latestRecord.getOccurredAt());
+            LocalDate effectiveDue = dueDates.effectiveDueDate(
+                    baseAt == null ? null : dueDates.toServiceDate(baseAt), routine.getIntervalDays(), date);
+            LocalDate upcoming = dueDates.nextUpcomingDate(effectiveDue, routine.getIntervalDays(), date);
+            if (upcoming != null && (nextUpcomingDate == null || upcoming.isBefore(nextUpcomingDate)
+                    || upcoming.equals(nextUpcomingDate) && routine.getId() < nextUpcoming.routineId())) {
+                nextUpcomingDate = upcoming;
+                nextUpcoming = new TodayResult.NextUpcoming(routine.getId(), routine.getPetId(), code, upcoming);
             }
 
             CareRecord todayRecord = todayRecordByRoutine.get(routine.getId());
@@ -140,11 +135,12 @@ public class TodayQueryService {
             if (todayRecord != null) {
                 status = statusOf(todayRecord, item);
                 taskDueDate = date;
-            } else if (nextDueDate != null && !nextDueDate.isAfter(date)) {
-                taskDueDate = nextDueDate;
-                if (nextDueDate.isBefore(date)) {
-                    overdueDays = Math.toIntExact(ChronoUnit.DAYS.between(nextDueDate, date));
-                    if (overdueDays >= 7) continue;
+            } else if (effectiveDue != null && !effectiveDue.isAfter(date)) {
+                taskDueDate = effectiveDue;
+                long elapsed = ChronoUnit.DAYS.between(effectiveDue, date);
+                if (elapsed >= 7) continue;
+                if (elapsed > 0) {
+                    overdueDays = (int) elapsed;
                     status = TodayTaskStatus.OVERDUE;
                 } else {
                     status = TodayTaskStatus.DUE;

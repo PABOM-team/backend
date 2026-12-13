@@ -111,6 +111,8 @@ public class Routine {
         this.startDate = startDate;
         this.startDateCustom = false;
         this.nextDueAt = nextDueAt;
+        this.postponedBaseDue = null;
+        this.postponedAt = null;
         this.modificationReason = null;
         this.modificationReasonNote = null;
         this.userModifiedAt = null;

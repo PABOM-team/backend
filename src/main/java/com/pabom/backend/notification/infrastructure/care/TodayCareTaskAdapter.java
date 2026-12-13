@@ -9,7 +9,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-/** 홈 화면 "오늘 할 일"과 같은 기준(nextDueOn, 미룬 경우 postponedTo)으로 그날 예정 항목을 고른다. */
+/** 홈 화면 "오늘 할 일"의 현재 회차에서 그날 예정된 항목을 고른다. */
 @Component
 @RequiredArgsConstructor
 public class TodayCareTaskAdapter implements CareTaskQueryPort {

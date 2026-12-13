@@ -78,14 +78,17 @@ public class PetController {
 
     @GetMapping("/{petId}/routines")
     @Operation(summary = "개체별 관리 루틴 조회",
-            description = "로그인 사용자의 활성 개체 루틴을 조회합니다. UNKNOWN 개체는 JUVENILE 가이드라인 정보를 사용하며 레거시 코드는 신규 가이드라인 코드로 정규화합니다.",
+            description = """
+                    로그인 사용자의 활성 개체 루틴을 조회합니다. UNKNOWN 개체는 JUVENILE 가이드라인 정보를 사용하며 레거시 코드는 신규 가이드라인 코드로 정규화합니다.
+                    활성 루틴의 nextDueAt은 Asia/Seoul 기준 현재 회차의 예정일입니다. 첫 예정일이나 미룬 날짜가 미래라면 해당 날짜를 반환합니다.
+                    """,
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "루틴 조회 성공",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.PetRoutineListEnvelope.class),
                             examples = @ExampleObject(name = "조회 성공", value = """
-                                    {"resultType":"SUCCESS","success":{"data":[{"routineId":10,"petId":12,"careItemCode":"FEED","careItemName":"급여","active":true,"intervalDays":3,"cycleSource":"GUIDELINE","defaultCycleDays":3,"minDays":2,"maxDays":4,"isOutOfRange":false,"nextDueAt":null,"guidelineVersion":"1.2","recordType":"FEED","description":"먹이 관리 설명"}]},"error":null,"meta":{"timestamp":"2026-11-01T00:00:00","path":"/api/v1/pets/12/routines"}}
+                                    {"resultType":"SUCCESS","success":{"data":[{"routineId":10,"petId":12,"careItemCode":"FEED","careItemName":"급여","active":true,"intervalDays":3,"cycleSource":"GUIDELINE","defaultCycleDays":3,"minDays":2,"maxDays":4,"isOutOfRange":false,"nextDueAt":"2026-12-07T12:00:00+09:00","startDate":"2026-12-01","guidelineVersion":"1.2","recordType":"FEED","foodName":null,"description":"먹이 관리 설명"}]},"error":null,"meta":{"timestamp":"2026-12-08T00:00:00","path":"/api/v1/pets/12/routines"}}
                                     """))),
             @ApiResponse(responseCode = "401", description = "INVALID_TOKEN",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),

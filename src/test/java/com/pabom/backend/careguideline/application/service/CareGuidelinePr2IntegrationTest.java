@@ -1,6 +1,9 @@
 package com.pabom.backend.careguideline.application.service;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -24,6 +27,7 @@ import com.pabom.backend.careguideline.infrastructure.persistence.CareGuidelineV
 import com.pabom.backend.careguideline.infrastructure.persistence.CareStandardJpaRepository;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
+import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.pet.application.command.CreatePetCommand;
 import com.pabom.backend.pet.application.command.PatchValue;
 import com.pabom.backend.pet.application.command.UpdatePetCommand;
@@ -78,6 +82,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -121,6 +126,7 @@ class CareGuidelinePr2IntegrationTest {
     @Autowired ObjectMapper mapper;
     @Autowired Utf8CsvParser csvParser;
     @Autowired FixedClockConfig clockConfig;
+    @MockitoBean FileStoragePort storage;
 
     User admin;
     User owner;
@@ -614,6 +620,8 @@ class CareGuidelinePr2IntegrationTest {
         PetResult pet = petCommandService.create(owner.getId(), command(UUID.randomUUID(), null, Certainty.UNKNOWN));
         Map<String, Routine> byCode = routinesByCode(pet.id());
         Instant nov2Noon = Instant.parse("2026-11-02T03:00:00Z");
+        Routine feed = byCode.get("FEED");
+        feed.customize(3, null, feed.getStartDate(), false, feed.getNextDueAt(), true, null, null, NOW);
         byCode.get("WATER").updateNextDueAt(nov2Noon, NOW);
         byCode.values().stream().filter(routine -> !Set.of("FEED", "WATER", "CLEAN").contains(
                         items.findById(routine.getCareItemId()).orElseThrow().getCode()))
@@ -629,8 +637,32 @@ class CareGuidelinePr2IntegrationTest {
         assertThat(result.summary().overdueCount()).isEqualTo(1);
         assertThat(result.summary().dueCount()).isEqualTo(1);
         assertThat(result.pets().getFirst().tasks().getFirst().overdueDays()).isEqualTo(1);
-        assertThat(result.nextUpcoming().itemCode()).isEqualTo("CLEAN");
+        assertThat(result.nextUpcoming().itemCode()).isEqualTo("WATER");
+        assertThat(result.nextUpcoming().dueDate()).isEqualTo(LocalDate.of(2026, 11, 3));
         assertThat(result.emptyReason()).isNull();
+    }
+
+    @Test
+    void keepsPostponedDateWhenCycleChangesAndDropsItWhenScheduleIsReset() {
+        PetResult pet = petCommandService.create(owner.getId(), command(UUID.randomUUID(), null, Certainty.UNKNOWN));
+        Routine feed = routinesByCode(pet.id()).get("FEED");
+        var postpone = new PostponeRoutineRequest();
+        LocalDate postponed = LocalDate.of(2026, 11, 10);
+        postpone.setPostponeTo(postponed);
+        routineActionService.postpone(owner.getId(), feed.getId(), postpone);
+
+        UpdateRoutineRequest update = new UpdateRoutineRequest();
+        update.setIntervalDays(3);
+        var changed = routineCommandService.update(owner.getId(), feed.getId(), update).routine();
+        assertThat(changed.nextDueAt().toLocalDate()).isEqualTo(postponed);
+        assertThat(todayTask(owner.getId(), pet.id(), postponed.plusDays(3), feed.getId()).dueDate())
+                .isEqualTo(postponed.plusDays(3));
+
+        var reset = routineCommandService.reset(owner.getId(), feed.getId()).routine();
+        assertThat(reset.nextDueAt().toInstant()).isEqualTo(NOW);
+        assertThat(todayTask(owner.getId(), pet.id(), LocalDate.of(2026, 11, 1), feed.getId()).originalDueDate())
+                .isNull();
+        assertThat(routines.findById(feed.getId()).orElseThrow().getPostponedAt()).isNull();
     }
 
     @Test
@@ -876,6 +908,8 @@ class CareGuidelinePr2IntegrationTest {
     @Test
     @EnabledIfEnvironmentVariable(named = "PABOM_QUERY_BENCHMARK", matches = "1")
     void measuresReadQueriesWithH2Statistics() throws Exception {
+        given(storage.createDownloadUrl(anyString(), any(Duration.class)))
+                .willReturn("https://example.test/photo");
         System.out.println("H2 " + jdbc.queryForObject("SELECT H2VERSION()", String.class));
         for (int history : List.of(2, 120)) {
             for (int petCount : List.of(1, 5, 10)) {
