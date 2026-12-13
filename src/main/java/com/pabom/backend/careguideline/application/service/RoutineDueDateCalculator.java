@@ -1,9 +1,11 @@
 package com.pabom.backend.careguideline.application.service;
 
+import com.pabom.backend.record.domain.entity.Routine;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
@@ -50,6 +52,47 @@ public class RoutineDueDateCalculator {
 
     public Instant nextDueAfterCompletion(LocalDate actualCompletionDate, int intervalDays) {
         return toDateOnlyInstant(actualCompletionDate.plusDays(intervalDays));
+    }
+
+    Instant scheduleBaseAt(Routine routine, Instant latestOccurredAt) {
+        Instant stored = routine.getNextDueAt();
+        // 미루기 지정일은 완료, 건너뛰기, 취소 등으로 미루기가 해제될 때까지 기준일로 사용한다.
+        if (stored != null && routine.getPostponedBaseDue() != null) return stored;
+        if (latestOccurredAt == null) {
+            LocalDate start = routine.getStartDate();
+            return stored != null || start == null ? stored : toDateOnlyInstant(start);
+        }
+        LocalDate handledOn = toServiceDate(latestOccurredAt);
+        if (validInterval(routine.getIntervalDays()) && (stored == null || !toServiceDate(stored).isAfter(handledOn))) {
+            return nextDueAfterCompletion(handledOn, routine.getIntervalDays());
+        }
+        return stored;
+    }
+
+    public LocalDate effectiveDueDate(LocalDate base, Integer intervalDays, LocalDate date) {
+        if (base == null || !validInterval(intervalDays) || date.isBefore(base)) return base;
+        long elapsedDays = ChronoUnit.DAYS.between(base, date);
+        return base.plusDays(elapsedDays / intervalDays * intervalDays);
+    }
+
+    LocalDate nextUpcomingDate(LocalDate effectiveDueDate, Integer intervalDays, LocalDate date) {
+        if (effectiveDueDate == null || effectiveDueDate.isAfter(date)) return effectiveDueDate;
+        if (!validInterval(intervalDays)
+                || ChronoUnit.DAYS.between(effectiveDueDate, LocalDate.MAX) < intervalDays) return null;
+        return effectiveDueDate.plusDays(intervalDays);
+    }
+
+    Instant effectiveDueAt(Routine routine, Instant latestOccurredAt, LocalDate date) {
+        if (!routine.isActive() || routine.getIntervalDays() == null) return routine.getNextDueAt();
+        Instant base = scheduleBaseAt(routine, latestOccurredAt);
+        if (base == null) return null;
+        LocalDate baseDate = toServiceDate(base);
+        LocalDate effective = effectiveDueDate(baseDate, routine.getIntervalDays(), date);
+        return effective.equals(baseDate) ? base : toDateOnlyInstant(effective);
+    }
+
+    private boolean validInterval(Integer intervalDays) {
+        return intervalDays != null && intervalDays > 0;
     }
 
     public LocalDate toServiceDate(Instant instant) {

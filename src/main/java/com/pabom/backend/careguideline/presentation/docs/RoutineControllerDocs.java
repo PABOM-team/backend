@@ -29,7 +29,14 @@ import org.springframework.http.ResponseEntity;
 
 @Tag(name = "Routine", description = "오늘 할 일 및 관리 루틴 API")
 public interface RoutineControllerDocs {
-    @Operation(summary = "오늘 할 일 조회", security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
+    @Operation(summary = "오늘 할 일 조회",
+            description = """
+                    Asia/Seoul 날짜 기준으로 관리 주기마다 현재 회차를 계산합니다. 당일 기록이 있으면 기록 상태를 우선 표시합니다.
+                    미완료 루틴은 예정일 당일 DUE, 1~6일 경과 시 OVERDUE로 표시합니다.
+                    7일 이상 경과한 회차는 숨기고 새 회차가 시작되면 해당 회차로 대체합니다.
+                    nextUpcoming은 조회일 이후 가장 가까운 반복 예정일이며, 같은 날짜라면 루틴 ID가 작은 항목을 반환합니다.
+                    """,
+            security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION))
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "조회 성공", content = @Content(schema = @Schema(implementation = OpenApiSchemas.TodayEnvelope.class), examples = @ExampleObject(value = TODAY_SUCCESS))),
             @ApiResponse(responseCode = "401", description = "인증 오류", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class), examples = {@ExampleObject(name="AUTH_REQUIRED",value=AUTH_REQUIRED), @ExampleObject(name="TOKEN_EXPIRED",value=TOKEN_EXPIRED), @ExampleObject(name="TOKEN_INVALID",value=TOKEN_INVALID), @ExampleObject(name="USER_WITHDRAWN",value=USER_WITHDRAWN)})),
@@ -106,7 +113,11 @@ public interface RoutineControllerDocs {
             SkipRoutineRequest body, HttpServletRequest request);
 
     @Operation(summary = "루틴 미루기 또는 취소",
-            description = "일반 미루기의 postponeTo는 Asia/Seoul 기준 오늘보다 뒤, 오늘로부터 30일 미만, 현재 예정일보다 뒤인 날짜여야 합니다. postponeTo가 null이면 기존 미루기를 취소하고 최초 예정일로 복원합니다.",
+            description = """
+                    postponeTo는 Asia/Seoul 기준 내일부터 29일 이내이며 현재 회차의 예정일보다 뒤여야 합니다.
+                    지정일 전에는 미완료 항목을 표시하지 않고, 지정일부터 그 날짜를 기준으로 반복합니다.
+                    postponeTo가 null이면 처음 미루기 직전의 예정일을 기준일로 복원하고 현재 회차의 예정일을 nextDueOn으로 반환합니다.
+                    """,
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION),
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
                     content = @Content(schema = @Schema(implementation = PostponeRoutineRequest.class), examples = {
@@ -115,7 +126,10 @@ public interface RoutineControllerDocs {
                             @ExampleObject(name = "미루기 취소", value = POSTPONE_CANCEL_REQUEST)
                     })))
     @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "미루기 변경 성공", content = @Content(schema = @Schema(implementation = OpenApiSchemas.RoutinePostponeEnvelope.class), examples = @ExampleObject(name = "정상 미루기", value = POSTPONE_SUCCESS))),
+            @ApiResponse(responseCode = "200", description = "미루기 변경 성공", content = @Content(schema = @Schema(implementation = OpenApiSchemas.RoutinePostponeEnvelope.class), examples = {
+                    @ExampleObject(name = "정상 미루기", value = POSTPONE_SUCCESS),
+                    @ExampleObject(name = "반복 회차 이후 미루기 취소", value = POSTPONE_CANCEL_SUCCESS)
+            })),
             @ApiResponse(responseCode = "400", description = "요청 검증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class))),
             @ApiResponse(responseCode = "401", description = "인증 실패", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class))),
             @ApiResponse(responseCode = "404", description = "루틴 없음", content = @Content(schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class))),

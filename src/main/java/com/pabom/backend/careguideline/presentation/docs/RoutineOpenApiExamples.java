@@ -4,7 +4,7 @@ public final class RoutineOpenApiExamples {
     private RoutineOpenApiExamples() {}
 
     public static final String TODAY_SUCCESS = """
-            {"resultType":"SUCCESS","success":{"data":{"date":"2026-11-02","summary":{"dueCount":1,"overdueCount":1,"needsResultCount":0,"doneCount":0,"skippedCount":0,"reportCount":0},"emptyReason":null,"nextUpcoming":{"routineId":12,"petId":1,"itemCode":"CLEAN","dueDate":"2026-11-05"},"pets":[{"petId":1,"name":"레오","speciesCommonName":"레오파드 게코","photo":null,"stageNotice":null,"tasks":[{"routineId":10,"itemCode":"FEED","itemName":"급여","status":"OVERDUE","dueDate":"2026-11-01","originalDueDate":null,"overdueDays":1,"resultType":"FEED","unit":null,"foodName":"귀뚜라미","lastRecord":{"recordId":501,"recordType":"DONE","occurredAt":"2026-10-29T12:00:00+09:00","outcome":"ATE_ALL","value":null,"unit":null,"firstPhoto":{"photoId":301,"url":"https://example.com/signed"},"photoCount":1}}]}]}},"error":null,"meta":{"timestamp":"2026-11-02T00:00:00","path":"/api/v1/today"}}
+            {"resultType":"SUCCESS","success":{"data":{"date":"2026-12-08","summary":{"dueCount":1,"overdueCount":0,"needsResultCount":0,"doneCount":0,"skippedCount":0,"reportCount":0},"emptyReason":null,"nextUpcoming":{"routineId":10,"petId":1,"itemCode":"FEED","dueDate":"2026-12-15"},"pets":[{"petId":1,"name":"레오","speciesCommonName":"레오파드 게코","photo":null,"stageNotice":null,"tasks":[{"routineId":10,"itemCode":"FEED","itemName":"급여","status":"DUE","dueDate":"2026-12-08","originalDueDate":null,"overdueDays":null,"resultType":"FEED","unit":null,"foodName":"귀뚜라미","lastRecord":null}]}]}},"error":null,"meta":{"timestamp":"2026-12-08T00:00:00","path":"/api/v1/today"}}
             """;
     public static final String UPDATE_REQUEST = """
             {"intervalDays":5,"isEnabled":true,"startDate":"2026-11-05","reason":"PREFERENCE","reasonNote":"관리 주기를 조정하고 싶어요","foodName":"귀뚜라미"}
@@ -32,6 +32,9 @@ public final class RoutineOpenApiExamples {
             """;
     public static final String POSTPONE_SUCCESS = """
             {"resultType":"SUCCESS","success":{"data":{"routine":{"id":1,"nextDueOn":"2026-11-25","baseDueOn":"2026-11-21","postponedTo":"2026-11-25","postponedAt":"2026-11-21T12:00:00+09:00"}}},"error":null,"meta":{"timestamp":"2026-11-21T03:00:00","path":"/api/v1/routines/1/postpone"}}
+            """;
+    public static final String POSTPONE_CANCEL_SUCCESS = """
+            {"resultType":"SUCCESS","success":{"data":{"routine":{"id":1,"nextDueOn":"2026-11-28","baseDueOn":null,"postponedTo":null,"postponedAt":null}}},"error":null,"meta":{"timestamp":"2026-11-29T03:00:00","path":"/api/v1/routines/1/postpone"}}
             """;
     public static final String POSTPONE_DATE_INVALID_REQUEST = """
             {"postponeTo":"2026-12-21"}

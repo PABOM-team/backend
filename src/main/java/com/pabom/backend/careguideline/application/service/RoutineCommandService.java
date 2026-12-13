@@ -93,8 +93,9 @@ public class RoutineCommandService {
             startDate = request.getStartDate();
             customStartDate = true;
             nextDueAt = dueDates.toDateOnlyInstant(startDate);
+            if (routine.getPostponedBaseDue() != null) routine.cancelPostponement(nextDueAt, now);
         }
-        if (intervalChanged) {
+        if (intervalChanged && routine.getPostponedBaseDue() == null) {
             if (lastRecord.isPresent()) {
                 nextDueAt = dueDates.nextDueAfterCompletion(
                         dueDates.toServiceDate(lastRecord.get().getOccurredAt()), interval);
@@ -106,7 +107,8 @@ public class RoutineCommandService {
                 startDate = nextDueAt == null ? null : dueDates.toServiceDate(nextDueAt);
             }
         }
-        if (enabling && lastRecord.isEmpty() && !request.has("startDate") && !intervalChanged) {
+        if (enabling && routine.getPostponedBaseDue() == null && lastRecord.isEmpty()
+                && !request.has("startDate") && !intervalChanged) {
             if (customStartDate && startDate != null) {
                 nextDueAt = dueDates.toDateOnlyInstant(startDate);
             } else if (startDate == null) {
@@ -126,7 +128,8 @@ public class RoutineCommandService {
         if (request.has("foodName")) routine.updateFoodName(normalize(request.getFoodName()));
         routines.save(routine);
         recordModification(userId, context, previous, now);
-        return new RoutineMutationResult(details(context, routine, standardForRoutine(context, routine)), previous);
+        return new RoutineMutationResult(details(context, routine, standardForRoutine(context, routine),
+                lastRecord.map(CareRecord::getOccurredAt).orElse(null), now), previous);
     }
 
     @Transactional
@@ -155,7 +158,7 @@ public class RoutineCommandService {
                 version.getId(), startDate, nextDueAt, now);
         routines.save(routine);
         recordModification(userId, context, previous, now);
-        return new RoutineMutationResult(details(context, routine, standard), previous);
+        return new RoutineMutationResult(details(context, routine, standard, null, now), previous);
     }
 
     private void recordModification(Long userId, Context context, RoutineMutationResult.Previous previous,
@@ -204,7 +207,8 @@ public class RoutineCommandService {
                 .orElse(null);
     }
 
-    private RoutineDetailsResult details(Context context, Routine routine, CareStandard standard) {
+    private RoutineDetailsResult details(Context context, Routine routine, CareStandard standard,
+            Instant latestOccurredAt, Instant now) {
         boolean custom = routine.getCycleSource() == CycleSource.USER_CUSTOM;
         String versionLabel = routine.getGuidelineVersionId() == null ? null : versions
                 .findById(routine.getGuidelineVersionId()).map(CareGuidelineVersion::getVersionLabel).orElse(null);
@@ -215,7 +219,8 @@ public class RoutineCommandService {
                 : routine.getIntervalDays() < standard.getMinDays() || routine.getIntervalDays() > standard.getMaxDays();
         return new RoutineDetailsResult(routine.getId(), routine.getPetId(), context.code(), context.item().getName(),
                 routine.getIntervalDays(), routine.isActive(), routine.getCycleSource(), routine.getStartDate(),
-                offset(routine.getNextDueAt()), versionLabel, defaultDays, minDays, maxDays, outOfRange,
+                offset(dueDates.effectiveDueAt(routine, latestOccurredAt, dueDates.toServiceDate(now))),
+                versionLabel, defaultDays, minDays, maxDays, outOfRange,
                 routine.getModificationReason(), routine.getModificationReasonNote(), offset(routine.getUserModifiedAt()),
                 routine.getFoodName() != null ? routine.getFoodName()
                         : standard == null ? null : standard.getDefaultFoodName());

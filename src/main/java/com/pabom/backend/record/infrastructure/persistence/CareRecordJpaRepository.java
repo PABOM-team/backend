@@ -83,6 +83,24 @@ public interface CareRecordJpaRepository extends JpaRepository<CareRecord, Long>
     Optional<CareRecord> findFirstByUserIdAndRoutineIdAndRecordTypeAndDeletedAtIsNullOrderByOccurredAtDescIdDesc(
             Long userId, Long routineId, RecordType recordType);
 
+    @Query("""
+            select latest.routineId as routineId, latest.occurredAt as occurredAt
+            from CareRecord latest where latest.id in (
+                select (
+                    select candidate.id from CareRecord candidate
+                    where candidate.routineId = routine.id and candidate.userId = :userId
+                      and candidate.deletedAt is null
+                    order by candidate.occurredAt desc, candidate.id desc limit 1
+                ) from Routine routine where routine.id in :routineIds
+            )
+            """)
+    List<LatestRoutineOccurrence> findLatestRoutineOccurrences(Long userId, Collection<Long> routineIds);
+
+    interface LatestRoutineOccurrence {
+        Long getRoutineId();
+        Instant getOccurredAt();
+    }
+
     // 조회일 이후 유효 기록이 없으면 최신 기록만으로 조회일의 최신 기록도 판별할 수 있다.
     // 두 후보는 한 쿼리에서 선택해 동일한 스냅샷을 사용한다.
     @Query("""

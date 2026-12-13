@@ -6,9 +6,41 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class RoutineDueDateCalculatorTest {
     private final RoutineDueDateCalculator calculator = new RoutineDueDateCalculator();
+
+    @ParameterizedTest
+    @CsvSource({
+            "1, 2026-12-04, 2026-12-04, 2026-12-05",
+            "3, 2026-12-09, 2026-12-07, 2026-12-10",
+            "7, 2026-12-14, 2026-12-08, 2026-12-15",
+            "14, 2026-12-28, 2026-12-15, 2026-12-29",
+            "30, 2027-01-01, 2026-12-31, 2027-01-30",
+            "30, 2027-05-10, 2027-04-30, 2027-05-30",
+            "7, 2026-11-30, 2026-12-01, 2026-12-01"
+    })
+    void calculatesCurrentAndNextOccurrenceFromTheSameBase(
+            int interval, LocalDate date, LocalDate current, LocalDate next) {
+        LocalDate base = LocalDate.of(2026, 12, 1);
+        LocalDate effective = calculator.effectiveDueDate(base, interval, date);
+        assertThat(effective).isEqualTo(current);
+        assertThat(calculator.nextUpcomingDate(effective, interval, date)).isEqualTo(next);
+    }
+
+    @Test
+    void keepsUnscheduledAndInvalidIntervalsFromProducingRecurrences() {
+        LocalDate base = LocalDate.of(2026, 12, 1);
+        LocalDate date = base.plusDays(7);
+        assertThat(calculator.effectiveDueDate(null, 7, date)).isNull();
+        assertThat(calculator.effectiveDueDate(base, null, date)).isEqualTo(base);
+        assertThat(calculator.effectiveDueDate(base, 0, date)).isEqualTo(base);
+        assertThat(calculator.effectiveDueDate(base, -1, date)).isEqualTo(base);
+        assertThat(calculator.nextUpcomingDate(base, 0, date)).isNull();
+        assertThat(calculator.nextUpcomingDate(base, null, base.minusDays(1))).isEqualTo(base);
+    }
 
     @Test
     void calculatesRegistrationDateItemsInAsiaSeoul() {

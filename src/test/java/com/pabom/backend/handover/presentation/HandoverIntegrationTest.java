@@ -15,6 +15,7 @@ import com.pabom.backend.file.application.service.FileCleanupService;
 import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
+import com.pabom.backend.careguideline.application.result.TodayTaskStatus;
 import com.pabom.backend.handover.application.HandoverLifecycle;
 import com.pabom.backend.handover.application.HandoverService;
 import com.pabom.backend.handover.infrastructure.HandoverCardRepository;
@@ -275,6 +276,13 @@ class HandoverIntegrationTest {
                 .satisfies(group -> assertThat(group.tasks()).hasSize(1));
         assertThat(notifications.findDueTasks(receiver.getId(), TODAY)).singleElement()
                 .satisfies(group -> assertThat(group.itemNames()).hasSize(1));
+        LocalDate nextOccurrence = TODAY.plusDays(3);
+        assertThat(todayQuery.get(receiver.getId(), petId, nextOccurrence).pets()).singleElement()
+                .satisfies(group -> assertThat(group.tasks()).singleElement().satisfies(task -> {
+                    assertThat(task.status()).isEqualTo(TodayTaskStatus.DUE);
+                    assertThat(task.dueDate()).isEqualTo(nextOccurrence);
+                    assertThat(task.lastRecord()).isNull();
+                }));
 
         String album = "/api/v1/pets/" + petId + "/photos";
         var entry = data(mvc.perform(get(album).param("kind", "HANDOVER").header("Authorization", token(receiver)))
