@@ -188,13 +188,7 @@ class HandoverIntegrationTest {
 
     @Test
     void validatesConsentPeriodsAndPhotoScopeAndKeepsPreviousOnFailure() throws Exception {
-        var request = createBody(original, false, null, List.of(), false);
-        create(owner, request).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error.code").value("HANDOVER_RECORD_REQUIRED"));
-        record(owner, original, NOW.minus(Duration.ofDays(20)), null);
-        create(owner, request).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error.code").value("HANDOVER_RECORD_REQUIRED"));
-        ((ObjectNode) request.get("share")).put("recordDays", 28);
+        var request = createBody(original, false, 28, List.of(), false);
         String old = createCard(request);
         request.put("clientRequestId", UUID.randomUUID().toString());
         request.put("consentAgreed", false);
@@ -227,6 +221,139 @@ class HandoverIntegrationTest {
         accept(replacement, receiver, acceptBody()).andExpect(status().isConflict());
         lifecycle.expireDue();
         assertInactive(replacement, "EXPIRED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "14", "28", "omitted", "null"})
+    void createsAndAcceptsWithoutRecordsOrPhotos(String days) throws Exception {
+        var request = createBody(original, false, null, List.of(), false);
+        var share = (ObjectNode) request.path("share");
+        int expected = 14;
+        if ("null".equals(days)) {
+            share.putNull("recordDays");
+        } else if (!"omitted".equals(days)) {
+            expected = Integer.parseInt(days);
+            share.put("recordDays", expected);
+        }
+        var created = data(create(owner, request).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success.data.snapshotPreview.historyCount").value(0))
+                .andExpect(jsonPath("$.success.data.snapshotPreview.routinesCount").value(0))
+                .andExpect(jsonPath("$.success.data.snapshotPreview.hasPhoto").value(false)));
+        assertThat(data(create(owner, request).andExpect(status().isCreated()))).isEqualTo(created);
+        String code = created.path("code").asText();
+        preview(code, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.recordDays").value(expected))
+                .andExpect(jsonPath("$.success.data.historyCount").value(0))
+                .andExpect(jsonPath("$.success.data.history").isEmpty())
+                .andExpect(jsonPath("$.success.data.photos").isEmpty())
+                .andExpect(jsonPath("$.success.data.routines").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get(BASE).header("Authorization", token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.items[0].share.recordDays").value(expected));
+        var acceptRequest = acceptBody();
+        var accepted = data(accept(code, receiver, acceptRequest).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success.data.pet.registrationSource").value("HANDOVER"))
+                .andExpect(jsonPath("$.success.data.pet.photoFileId").value(org.hamcrest.Matchers.nullValue())));
+        assertThat(records.findAllByUserId(receiver.getId())).isEmpty();
+        assertThat(data(accept(code, receiver, acceptRequest).andExpect(status().isCreated()))).isEqualTo(accepted);
+        mvc.perform(get("/api/v1/pets").header("Authorization", token(receiver)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data[0].id").value(accepted.at("/pet/id").asLong()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"7", "-1", "0.0", "14.5", "\"14\"", "true", "[]", "{}"})
+    void rejectsInvalidRecordDays(String days) throws Exception {
+        var request = createBody(original, false, null, List.of(), false);
+        ((ObjectNode) request.path("share")).set("recordDays", json.readTree(days));
+        create(owner, request).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {5, 0})
+    void previewsOnlyActiveRoutinesAndImportsAllStates(int activeCount) throws Exception {
+        int total = activeCount == 0 ? 3 : 8;
+        String prefix = "TEST_" + original.getId() + "_";
+        var visibleNames = new ArrayList<String>();
+        var enabledItems = new HashSet<Long>();
+        for (int i = 0; i < total; i++) {
+            String itemName = "테스트 루틴 " + i;
+            String itemCode = prefix + i;
+            jdbc.update("INSERT INTO care_items (code, name, input_type, outcome_allowed, active) VALUES (?, ?, 'NUMBER', FALSE, TRUE)",
+                    itemCode, itemName);
+            Long itemId = items.findByCode(itemCode).orElseThrow().getId();
+            boolean active = activeCount > 0 && i != 1 && i != 4 && i != 6;
+            if (active) {
+                visibleNames.add(itemName);
+                enabledItems.add(itemId);
+            }
+            routines.save(Routine.handover(original.getId(), itemId, 3, active, null, null, TODAY, null, NOW));
+        }
+        var request = createBody(original, true, 0, List.of(), false);
+        var created = data(create(owner, request).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success.data.snapshotPreview.routinesCount").value(activeCount)));
+        String code = created.path("code").asText();
+        // 이전 버전에서 저장한 전체 루틴 집계값을 재현한다.
+        jdbc.update("UPDATE handover_cards SET routine_count = ? WHERE code = ?", total, code);
+        assertThat(data(create(owner, request).andExpect(status().isCreated()))).isEqualTo(created);
+        var preview = data(preview(code, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.history").isEmpty())
+                .andExpect(jsonPath("$.success.data.routines").isArray()));
+        assertThat(preview.path("routines")).extracting(row -> row.path("itemName").asText())
+                .containsExactlyElementsOf(visibleNames);
+        assertThat(preview.path("routines")).allSatisfy(row -> assertThat(row.has("active")).isFalse());
+
+        var accepted = data(accept(code, receiver, acceptBody()).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success.data.routinesImported").value(true)));
+        assertThat(routines.findAllByPetIdOrderByIdAsc(accepted.at("/pet/id").asLong()))
+                .hasSize(total).allSatisfy(routine -> {
+                    boolean active = enabledItems.contains(routine.getCareItemId());
+                    assertThat(routine.isActive()).isEqualTo(active);
+                    if (active) assertThat(routine.getNextDueAt()).isEqualTo(Instant.parse("2026-12-08T03:00:00Z"));
+                    else assertThat(routine.getNextDueAt()).isNull();
+                });
+        assertThat(records.findAllByUserId(receiver.getId())).isEmpty();
+    }
+
+    @Test
+    void skipsHistoryWithRecordsPresentButStillCopiesSelectedPhotos() throws Exception {
+        File selected = file(owner, FilePurpose.RECORD_PHOTO);
+        CareRecord originalRecord = record(owner, original, NOW, selected);
+        String code = createCard(createBody(original, false, 0, List.of(selected.getId()), false));
+        preview(code, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.recordDays").value(0))
+                .andExpect(jsonPath("$.success.data.historyCount").value(0))
+                .andExpect(jsonPath("$.success.data.history").isEmpty())
+                .andExpect(jsonPath("$.success.data.photos[0].photoId").value(selected.getId()));
+        var accepted = data(accept(code, receiver, acceptBody()).andExpect(status().isCreated()));
+        assertThat(records.findAllByUserId(receiver.getId())).isEmpty();
+        assertThat(records.findById(originalRecord.getId()).orElseThrow().getDeletedAt()).isNull();
+        mvc.perform(get("/api/v1/pets/" + accepted.at("/pet/id").asLong() + "/photos")
+                        .param("kind", "HANDOVER").header("Authorization", token(receiver)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.items[0].itemType").value("HANDOVER"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {14, 28})
+    void preservesKstPeriodAndHistoryOrdering(int days) throws Exception {
+        var from = TODAY.minusDays(days - 1L).atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant();
+        record(owner, original, from.minusSeconds(1), null);
+        record(owner, original, from, null);
+        record(owner, original, NOW.minusSeconds(1), null);
+        var deleted = record(owner, original, NOW, null);
+        deleted.delete(NOW);
+        records.saveAndFlush(deleted);
+        var created = data(create(owner, createBody(original, false, days, List.of(), false))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success.data.snapshotPreview.historyCount").value(2)));
+        var preview = data(preview(created.path("code").asText(), null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.success.data.recordDays").value(days))
+                .andExpect(jsonPath("$.success.data.historyCount").value(2)));
+        assertThat(preview.path("history")).extracting(row -> OffsetDateTime.parse(row.path("occurredAt").asText()).toInstant())
+                .containsExactly(NOW.minusSeconds(1), from);
+        assertThat(preview.at("/history/1/date").asText()).isEqualTo(TODAY.minusDays(days - 1L).toString());
     }
 
     @Test
@@ -489,8 +616,11 @@ class HandoverIntegrationTest {
                 .isEqualTo("ACTIVE");
         assertThat(create.at("/responses/400/content/application~1json/examples/VALIDATION_FAILED/value/error/code").asText())
                 .isEqualTo("VALIDATION_FAILED");
-        assertThat(create.at("/responses/400/content/application~1json/examples/HANDOVER_RECORD_REQUIRED/value/error/code").asText())
-                .isEqualTo("HANDOVER_RECORD_REQUIRED");
+        assertThat(create.at("/responses/400/content/application~1json/examples").has("HANDOVER_RECORD_REQUIRED")).isFalse();
+        assertThat(create.at("/requestBody/content/application~1json/examples/기록 미공유/value/share/recordDays").asInt(-1))
+                .isZero();
+        assertThat(preview.at("/responses/200/content/application~1json/examples/기록 미공유 및 활성 루틴 0개/value/success/data/history"))
+                .isEqualTo(json.createArrayNode());
         assertThat(accept.at("/requestBody/content/application~1json/examples/요청/value/importRoutines").asBoolean()).isTrue();
         assertThat(accept.at("/responses/201/content/application~1json/examples/체크리스트 가져오기/value/success/data/pet/registrationSource").asText())
                 .isEqualTo("HANDOVER");

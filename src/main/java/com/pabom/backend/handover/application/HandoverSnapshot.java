@@ -18,6 +18,10 @@ record HandoverSnapshot(HandoverDtos.PreviewPet pet, List<Long> morphIds, String
     record RecordItem(Long itemId, TimePrecision precision, SkipReasonCode skipReason, String detailJson, String memo,
             Long guidelineVersionId, String versionLabel, HandoverDtos.History preview) {}
 
+    Stream<ChecklistItem> activeRoutines() {
+        return Stream.ofNullable(routines).flatMap(List::stream).filter(ChecklistItem::active);
+    }
+
     Stream<Long> fileIds() {
         return Stream.concat(Stream.ofNullable(representativeId), photos.stream().map(AlbumFile::fileId));
     }

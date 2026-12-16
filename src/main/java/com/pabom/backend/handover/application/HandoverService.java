@@ -83,7 +83,11 @@ public class HandoverService {
         var existing = cards.findBySenderIdAndRequestId(senderId, requestId);
         if (existing.isPresent()) {
             verifyReplay(existing.get().getRequestHash(), requestHash);
-            return created(existing.get(), clock.instant());
+            var card = existing.get();
+            // 종료된 카드의 스냅샷은 정리되므로 저장된 집계로 재응답한다.
+            int routineCount = card.getSnapshot() == null ? card.getRoutineCount()
+                    : (int) read(card.getSnapshot(), HandoverSnapshot.class).activeRoutines().count();
+            return created(card, clock.instant(), routineCount);
         }
         Pet pet = pets.findActiveByIdAndUserIdForUpdate(request.petId(), senderId)
                 .filter(p -> p.getStatus() == PetStatus.ACTIVE)
@@ -98,7 +102,7 @@ public class HandoverService {
         boolean shareRoutines = share == null || !Boolean.FALSE.equals(share.routines());
         long days = share == null || share.recordDays() == null ? 14 : share.recordDays();
         List<Long> selected = share == null || share.photoIds() == null ? List.of() : share.photoIds();
-        if ((days != 14 && days != 28) || selected.size() > 10
+        if ((days != 0 && days != 14 && days != 28) || selected.size() > 10
                 || selected.stream().anyMatch(id -> id == null || id <= 0)
                 || new HashSet<>(selected).size() != selected.size()) {
             throw error(AuthErrorCode.VALIDATION_FAILED);
@@ -110,12 +114,13 @@ public class HandoverService {
             lifecycle.close(previous, status, now);
         });
         String code = nextCode();
+        int routineCount = (int) snapshot.activeRoutines().count();
         HandoverCard card = cards.save(new HandoverCard(code, hash(code), senderId, pet.getId(), requestId, requestHash,
                 pet.getName(), date, shareRoutines, (int) days, Boolean.TRUE.equals(request.shareSenderNickname()),
-                selected.size(), snapshot.representativeId() != null, snapshot.routines() == null ? 0 : snapshot.routines().size(),
+                selected.size(), snapshot.representativeId() != null, routineCount,
                 snapshot.history().size(), json(snapshot), now));
         references.saveAll(snapshot.fileIds().map(id -> new HandoverPhotoReference(card.getId(), id)).toList());
-        return created(card, now);
+        return created(card, now, routineCount);
     }
 
     public Preview preview(String code, Long viewerId) {
@@ -143,7 +148,7 @@ public class HandoverService {
                 new AlbumPhoto(photo.fileId(), photoUrl(photo.fileId(), card.getSenderId(), photoValidity))).toList();
         card.viewed(now);
         return new ActivePreview(code, status, atKst(card.getExpiresAt()), card.getHandoverDate(), nickname,
-                snapshot.pet(), representative, snapshot.routines() == null ? null : snapshot.routines().stream()
+                snapshot.pet(), representative, snapshot.routines() == null ? null : snapshot.activeRoutines()
                         .map(HandoverSnapshot.ChecklistItem::preview).toList(),
                 card.getRecordDays(), card.getHistoryCount(), snapshot.history().stream()
                         .map(HandoverSnapshot.RecordItem::preview).toList(),
@@ -244,6 +249,7 @@ public class HandoverService {
     }
 
     private void copyHistory(Long recipient, Long petId, HandoverSnapshot snapshot, Instant now) {
+        if (snapshot.history().isEmpty()) return;
         records.saveAll(snapshot.history().stream().map(item -> {
             String requestId = UUID.randomUUID().toString();
             var info = item.preview();
@@ -273,9 +279,9 @@ public class HandoverService {
                 atKst(card.getAcceptedAt()), atKst(card.getRevokedAt()));
     }
 
-    private Created created(HandoverCard card, Instant now) {
+    private Created created(HandoverCard card, Instant now, int routineCount) {
         return new Created(card.getCode(), url(card.getCode()), card.statusAt(now), atKst(card.getExpiresAt()),
-                new SnapshotPreview(card.getRoutineCount(), card.getHistoryCount(), card.isHasPhoto(), card.getPhotoCount()));
+                new SnapshotPreview(routineCount, card.getHistoryCount(), card.isHasPhoto(), card.getPhotoCount()));
     }
 
     private String photoUrl(Long fileId, Long ownerId, Duration validity) {

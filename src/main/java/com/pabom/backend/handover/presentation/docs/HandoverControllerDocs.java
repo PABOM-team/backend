@@ -27,26 +27,31 @@ public interface HandoverControllerDocs {
 
     @Operation(
             summary = "인계 카드 생성",
-            description = "새 카드의 handoverDate가 KST 기준 과거이면 400 VALIDATION_FAILED를 반환합니다. 유효기간은 발급 시각부터 7일입니다.",
+            description = "새 카드의 handoverDate가 KST 기준 과거이면 400 VALIDATION_FAILED를 반환합니다. 유효기간은 발급 시각부터 7일입니다. "
+                    + "recordDays는 0(기록 미공유), 14, 28을 허용하며 생략 또는 null이면 14입니다. "
+                    + "기록과 사진이 모두 없어도 생성되며 기록 0건이면 historyCount는 0입니다. routinesCount는 활성 루틴 수입니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION),
             requestBody = @RequestBody(required = true, content = @Content(
                     mediaType = "application/json",
                     schema = @Schema(implementation = CreateRequest.class),
-                    examples = @ExampleObject(name = "요청", value = CREATE)
+                    examples = {
+                            @ExampleObject(name = "요청", value = CREATE),
+                            @ExampleObject(name = "기록 미공유", value = CREATE_NO_HISTORY)
+                    }
             ))
     )
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "인계 카드 생성 성공",
                     useReturnTypeSchema = true,
                     content = @Content(mediaType = "application/json", examples = {
-                            @ExampleObject(name = "카드 생성", value = CREATED)
+                            @ExampleObject(name = "카드 생성", value = CREATED),
+                            @ExampleObject(name = "공유 기록 0건", value = CREATED_EMPTY_HISTORY)
                     })),
             @ApiResponse(responseCode = "400", description = "잘못된 요청",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = OpenApiSchemas.ErrorEnvelope.class),
                             examples = {
-                                    @ExampleObject(name = "VALIDATION_FAILED", value = VALIDATION_FAILED + COLLECTION_META),
-                                    @ExampleObject(name = "HANDOVER_RECORD_REQUIRED", value = HANDOVER_RECORD_REQUIRED + COLLECTION_META)
+                                    @ExampleObject(name = "VALIDATION_FAILED", value = VALIDATION_FAILED + COLLECTION_META)
                             })),
             @ApiResponse(responseCode = "401", description = "인증 실패",
                     content = @Content(mediaType = "application/json",
@@ -96,7 +101,9 @@ public interface HandoverControllerDocs {
 
     @Operation(
             summary = "인계 카드 미리보기",
-            description = "Bearer 인증은 선택입니다. 종료 카드에는 상태만 제공됩니다."
+            description = "Bearer 인증은 선택입니다. 종료 카드에는 상태만 제공됩니다. "
+                    + "공유 체크리스트에는 활성 루틴만 표시되며, 활성 루틴이 없으면 빈 배열, 미공유 시 null입니다. "
+                    + "기록 미공유 또는 기간 내 기록 0건이면 history는 빈 배열이고 historyCount는 0입니다."
     )
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "인계 카드 미리보기 성공",
@@ -109,6 +116,7 @@ public interface HandoverControllerDocs {
                             @ExampleObject(name = "비로그인", value = PREVIEW),
                             @ExampleObject(name = "로그인", value = PREVIEW_SIGNED_IN),
                             @ExampleObject(name = "공유 옵션 해제", value = PREVIEW_PRIVATE),
+                            @ExampleObject(name = "기록 미공유 및 활성 루틴 0개", value = PREVIEW_NO_HISTORY),
                             @ExampleObject(name = "보낸 사람", value = PREVIEW_SELF),
                             @ExampleObject(name = "만료", value = INACTIVE),
                             @ExampleObject(name = "취소됨", value = PREVIEW_REVOKED),
@@ -142,6 +150,7 @@ public interface HandoverControllerDocs {
 
     @Operation(
             summary = "인계 카드 수락 및 개체 등록",
+            description = "공유 기록이 없어도 개체를 등록합니다. 체크리스트를 가져오면 비활성 루틴도 원래 상태로 인계되며 예정일은 생성하지 않습니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION),
             requestBody = @RequestBody(required = true, content = @Content(
                     mediaType = "application/json",
@@ -219,6 +228,7 @@ public interface HandoverControllerDocs {
 
     @Operation(
             summary = "보낸 인계 카드 목록",
+            description = "share.recordDays는 발급 시 선택한 기록 공유 기간이며 0은 기록 미공유입니다.",
             security = @SecurityRequirement(name = SwaggerConfig.AUTHORIZATION)
     )
     @ApiResponses({

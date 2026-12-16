@@ -312,14 +312,381 @@
 
 미리보기, 보낸 목록, 취소에는 요청 본문이 없다.
 
+### 기록 미공유와 활성 루틴 예시
+
+아래 생성 성공 JSON은 같은 공유 루틴·사진 조건에서 `recordDays=0`으로 발급한 경우와 `recordDays=14`로 발급했지만 기간 내 기록이 없는 경우에 모두 적용된다. 생성 응답에는 `recordDays` 필드가 없으며 미리보기와 보낸 목록에서 선택값을 확인할 수 있다. 위의 비로그인 미리보기 응답은 급여 루틴만 활성이고 다른 루틴이 비활성인 카드에도 적용된다.
+
+<details>
+<summary>기록 미공유 생성 요청</summary>
+
+```json
+{
+  "clientRequestId": "550e8400-e29b-41d4-a716-446655440000",
+  "petId": 12,
+  "handoverDate": "2026-12-08",
+  "share": {
+    "routines": true,
+    "recordDays": 0,
+    "photoIds": []
+  },
+  "shareSenderNickname": false,
+  "consentAgreed": true
+}
+```
+
+</details>
+
+<details>
+<summary>기록 미공유 및 14일 공유 기간 내 기록 0건 생성 성공 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "code": "Xk7mPq2RtYzA",
+      "url": "https://dev.pabom.app/h/Xk7mPq2RtYzA",
+      "status": "ACTIVE",
+      "expiresAt": "2026-12-15T18:00:00+09:00",
+      "snapshotPreview": {
+        "routinesCount": 0,
+        "historyCount": 0,
+        "hasPhoto": false,
+        "photoCount": 0
+      }
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T09:00:00",
+    "path": "/api/v1/handover-cards"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>기록 미공유 미리보기 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "code": "Xk7mPq2RtYzA",
+      "status": "ACTIVE",
+      "expiresAt": "2026-12-15T18:00:00+09:00",
+      "handoverDate": "2026-12-08",
+      "senderNickname": null,
+      "pet": {
+        "name": "모찌",
+        "species": {
+          "id": 1,
+          "commonName": "크레스티드 게코"
+        },
+        "morph": "달마시안",
+        "hatchedOn": "2026-04-10",
+        "lifeStage": {
+          "id": 2,
+          "name": "준성체",
+          "certainty": "CONFIRMED"
+        },
+        "sex": "UNKNOWN"
+      },
+      "photo": null,
+      "routines": [
+        {
+          "itemName": "급여",
+          "intervalDays": 1,
+          "intervalText": "매일",
+          "reviewLabel": null,
+          "versionLabel": null
+        }
+      ],
+      "recordDays": 0,
+      "historyCount": 0,
+      "history": [],
+      "photos": [],
+      "canAccept": false,
+      "cannotAcceptReason": "LOGIN_REQUIRED"
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T09:00:00",
+    "path": "/api/v1/handover-cards/Xk7mPq2RtYzA"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>14일 공유 기간 내 기록 0건 미리보기 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "code": "Xk7mPq2RtYzA",
+      "status": "ACTIVE",
+      "expiresAt": "2026-12-15T18:00:00+09:00",
+      "handoverDate": "2026-12-08",
+      "senderNickname": null,
+      "pet": {
+        "name": "모찌",
+        "species": {
+          "id": 1,
+          "commonName": "크레스티드 게코"
+        },
+        "morph": "달마시안",
+        "hatchedOn": "2026-04-10",
+        "lifeStage": {
+          "id": 2,
+          "name": "준성체",
+          "certainty": "CONFIRMED"
+        },
+        "sex": "UNKNOWN"
+      },
+      "photo": null,
+      "routines": [
+        {
+          "itemName": "급여",
+          "intervalDays": 1,
+          "intervalText": "매일",
+          "reviewLabel": null,
+          "versionLabel": null
+        }
+      ],
+      "recordDays": 14,
+      "historyCount": 0,
+      "history": [],
+      "photos": [],
+      "canAccept": false,
+      "cannotAcceptReason": "LOGIN_REQUIRED"
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T09:00:00",
+    "path": "/api/v1/handover-cards/Xk7mPq2RtYzA"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>활성 루틴 0개 미리보기 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "code": "Xk7mPq2RtYzA",
+      "status": "ACTIVE",
+      "expiresAt": "2026-12-15T18:00:00+09:00",
+      "handoverDate": "2026-12-08",
+      "senderNickname": null,
+      "pet": {
+        "name": "모찌",
+        "species": {
+          "id": 1,
+          "commonName": "크레스티드 게코"
+        },
+        "morph": "달마시안",
+        "hatchedOn": "2026-04-10",
+        "lifeStage": {
+          "id": 2,
+          "name": "준성체",
+          "certainty": "CONFIRMED"
+        },
+        "sex": "UNKNOWN"
+      },
+      "photo": null,
+      "routines": [],
+      "recordDays": 0,
+      "historyCount": 0,
+      "history": [],
+      "photos": [],
+      "canAccept": false,
+      "cannotAcceptReason": "LOGIN_REQUIRED"
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T09:00:00",
+    "path": "/api/v1/handover-cards/Xk7mPq2RtYzA"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>체크리스트 미공유 미리보기 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "code": "Xk7mPq2RtYzA",
+      "status": "ACTIVE",
+      "expiresAt": "2026-12-15T18:00:00+09:00",
+      "handoverDate": "2026-12-08",
+      "senderNickname": null,
+      "pet": {
+        "name": "모찌",
+        "species": {
+          "id": 1,
+          "commonName": "크레스티드 게코"
+        },
+        "morph": "달마시안",
+        "hatchedOn": "2026-04-10",
+        "lifeStage": {
+          "id": 2,
+          "name": "준성체",
+          "certainty": "CONFIRMED"
+        },
+        "sex": "UNKNOWN"
+      },
+      "photo": null,
+      "routines": null,
+      "recordDays": 0,
+      "historyCount": 0,
+      "history": [],
+      "photos": [],
+      "canAccept": false,
+      "cannotAcceptReason": "LOGIN_REQUIRED"
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T09:00:00",
+    "path": "/api/v1/handover-cards/Xk7mPq2RtYzA"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>기록 미공유 보낸 목록 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "items": [
+        {
+          "code": "Xk7mPq2RtYzA",
+          "url": "https://dev.pabom.app/h/Xk7mPq2RtYzA",
+          "pet": {
+            "id": 12,
+            "name": "모찌",
+            "photoUrl": null
+          },
+          "status": "ACTIVE",
+          "handoverDate": "2026-12-08",
+          "share": {
+            "routines": true,
+            "recordDays": 0,
+            "photoCount": 0
+          },
+          "shareSenderNickname": false,
+          "createdAt": "2026-12-08T18:00:00+09:00",
+          "expiresAt": "2026-12-15T18:00:00+09:00",
+          "viewCount": 3,
+          "acceptedAt": null,
+          "revokedAt": null
+        }
+      ]
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T09:00:00",
+    "path": "/api/v1/handover-cards"
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>기록·사진 0건 및 빈 체크리스트 카드 수락 요청</summary>
+
+```json
+{
+  "clientRequestId": "550e8400-e29b-41d4-a716-446655440001",
+  "name": "모찌",
+  "hatchedOn": "2026-04-10",
+  "stageCertainty": "CONFIRMED",
+  "lifeStageId": 2,
+  "acquiredOn": "2026-12-08",
+  "importRoutines": true
+}
+```
+
+</details>
+
+<details>
+<summary>기록·사진 0건 및 빈 체크리스트 카드 수락 응답</summary>
+
+```json
+{
+  "resultType": "SUCCESS",
+  "success": {
+    "data": {
+      "pet": {
+        "id": 40,
+        "speciesId": 1,
+        "name": "모찌",
+        "morphs": [],
+        "customMorph": "달마시안",
+        "hatchedAt": "2026-04-10",
+        "adoptedAt": "2026-12-08",
+        "lifeStageId": 2,
+        "stageCertainty": "CONFIRMED",
+        "sex": "UNKNOWN",
+        "sexCertainty": "UNKNOWN",
+        "photoFileId": null,
+        "createdAt": "2026-12-08T10:00:00Z",
+        "updatedAt": "2026-12-08T10:00:00Z",
+        "registrationSource": "HANDOVER",
+        "acquisitionType": "RECEIVED"
+      },
+      "routines": [],
+      "routinesImported": true
+    }
+  },
+  "error": null,
+  "meta": {
+    "timestamp": "2026-12-08T10:00:00",
+    "path": "/api/v1/handover-cards/Xk7mPq2RtYzA/accept"
+  }
+}
+```
+
+</details>
+
 ## 생성과 확인
 
 - UUID `clientRequestId`, 소유한 활성 개체의 `petId`, `consentAgreed: true`는 필수다. 동의 누락 또는 거부는 400 `VALIDATION_FAILED`다. 같은 사용자가 동일한 UUID 및 동일 요청을 재전송하면 기존 카드로 응답한다. 같은 UUID의 요청 본문을 바꾸면 400이다.
 - 새 카드의 `handoverDate`를 생략하거나 null로 보내면 KST 오늘을 사용한다. 오늘과 미래 날짜를 허용하며 미래 날짜의 상한은 없다. KST 기준 과거 날짜는 400 `VALIDATION_FAILED`다.
 - 공유 기본값은 체크리스트 켜짐, 14일 기록, 사진첩 선택 없음, 닉네임 비공개다. 사진첩은 해당 개체의 삭제되지 않은 소유 사진 ID를 중복 없이 최대 10장 선택한다. 대표 사진은 별도로 포함한다.
-- 기록 기간은 KST 오늘을 포함한 14일 또는 28일이다. 선택 구간에 남은 최신 유효 기록이 0건이면 400 `HANDOVER_RECORD_REQUIRED`다. 개체 등록 또는 앱 사용 최소 기간은 없다. 원본 발생 시각과 기록 유형을 유지하고 사진은 별도 선택한 파일만 공유한다. 정정 이력은 인계하지 않는다.
+- `share.recordDays`는 0(최근 기록 넘기지 않음), 14(최근 2주), 28(최근 4주)을 허용한다. 생략 또는 null이면 14다. 다른 값이나 타입은 400 `VALIDATION_FAILED`다. 14일과 28일은 KST 오늘을 포함하며, 원본 발생 시각과 기록 유형을 유지한다. 삭제된 기록과 정정 이력은 제외한다.
+- 기간 내 기록이 0건이거나 기록을 공유하지 않아도 카드를 생성하고 수락할 수 있다. 이때 생성 응답과 미리보기의 `historyCount`는 0, 미리보기의 `history`는 빈 배열이다. 미리보기와 보낸 목록에는 선택한 `recordDays`가 표시된다. 기록과 사진이 모두 없는 카드도 허용하며 사진 공유는 기존 선택 정책을 따른다.
+- 공개 미리보기의 `routines`에는 활성 루틴만 기존 순서로 표시한다. 체크리스트 미공유 시 null, 공유했지만 활성 루틴이 없으면 빈 배열이다. 생성 응답의 `routinesCount`도 활성 루틴 수다. 기존 카드의 스냅샷이 남아 있으면 동일한 기준으로 재요청 응답을 집계한다. 종료되어 스냅샷이 정리된 기존 카드의 재요청 응답은 저장된 집계값을 반환한다. 수락용 스냅샷은 비활성 루틴도 보관한다.
 - 공유 범위를 등록 전에 확인하려면 `GET /api/v1/records?petId=…&from=…&to=…`를 마지막 커서까지 조회해 기록 수를 계산한다. `GET /api/v1/pets/{petId}/routines`로 관리 항목을 조회한다. 대표 사진은 개체 상세, 사진 선택과 개수는 기존 사진첩 API와 화면 선택 상태에서 확인한다. 최종 검증과 집계 기준은 카드 생성 결과의 `snapshotPreview`다.
 - 카드의 유효기간은 발급 시각부터 7일이다. 12자리 코드는 대소문자를 구분한다. 같은 개체의 이전 활성 카드는 새 카드·스냅샷·파일 참조 저장과 같은 트랜잭션에서 취소된다. 새 생성이 실패하면 이전 카드를 유지한다.
+
+`recordDays=0` 저장에는 `V20261208000200` 적용이 필요하다. 마이그레이션은 허용값 제약만 확장한다. 이전 허용값으로 제약을 되돌리려면 먼저 0일 카드의 처리 방침을 정해야 한다.
 
 ## 공개 조회와 수락
 
