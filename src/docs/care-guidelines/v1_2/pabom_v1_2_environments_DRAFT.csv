@@ -1,0 +1,18 @@
+﻿species_code,environment_code,min_value,max_value,unit,description,evidence_source_label,source_refs,guideline_version
+LEOPARD,DAY_TEMP,25,29,C,25~29°C,교재 확인,"표 21.2, 표 16.1",1.2
+LEOPARD,BASKING_TEMP,31,32,C,31~32°C,교재 확인,표 21.2,1.2
+LEOPARD,NIGHT_TEMP,18,24,C,18~24°C,교재 확인,표 21.2,1.2
+LEOPARD,HEAT_SOURCE,,,,온도 조절기 연결,교재 확인,표 16.1,1.2
+LEOPARD,HUMIDITY,30,40,%,30~40% + 습식 은신처,출처 일치,"RVC, RSPCA",1.2
+LEOPARD,UVB,,,,저출력 UVB 권장(필수 아님),교재 확인,"p.137, p.211; RVC, RSPCA",1.2
+CRESTED,DAY_TEMP,26,28,C,26~28°C,교재 확인,표 21.2,1.2
+CRESTED,BASKING_TEMP,,,C,필수 아님,교재 확인,표 21.2,1.2
+CRESTED,NIGHT_TEMP,21,23,C,21~23°C (18°C 아래로는 내리지 않게),교재 확인,표 21.2,1.2
+CRESTED,HUMIDITY,50,70,%,"평소 50~70%, 분무 직후 더 높아져도 됨. 늘 젖어 있지 않게",팀 결정: B 우선,"RVC, RSPCA; p.158",1.2
+CRESTED,WATER_SUPPLY,,,,매일 분무 + 물그릇,교재 확인,p.158; RSPCA,1.2
+CRESTED,UVB,,,,저출력 UVB 권장,교재 확인,p.137,1.2
+BALL_PYTHON,DAY_TEMP,27,32,C,27~32°C (한쪽 끝 약 32°C),교재 확인,표 16.1; RVC,1.2
+BALL_PYTHON,NIGHT_TEMP,21,27,C,"21~27°C, 가능하면 24°C 이상",교재 확인,표 16.1; RVC,1.2
+BALL_PYTHON,HEAT_SOURCE,,,,바닥 열원 + 온도 조절기,교재 확인,표 16.1,1.2
+BALL_PYTHON,HUMIDITY,50,60,%,50~60%,출처 일치,p.145; RVC,1.2
+BALL_PYTHON,UVB,,,,선택 (저출력),추론,"p.137, p.145; RVC",1.2

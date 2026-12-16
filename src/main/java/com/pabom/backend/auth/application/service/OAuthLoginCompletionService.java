@@ -1,12 +1,14 @@
 package com.pabom.backend.auth.application.service;
 
-import com.pabom.backend.auth.application.result.OAuthLoginCompletionResult;
-import com.pabom.backend.auth.application.result.OAuthLoginResult;
-import com.pabom.backend.auth.application.port.ServiceTokenPort;
 import com.pabom.backend.auth.application.port.ServiceTokenPort.IssuedRefreshToken;
 import com.pabom.backend.auth.application.port.ServiceTokenPort.IssuedToken;
-import com.pabom.backend.event.domain.entity.LoginEvent;
-import com.pabom.backend.event.domain.repository.LoginEventRepository;
+import com.pabom.backend.auth.application.port.ServiceTokenPort;
+import com.pabom.backend.auth.application.result.OAuthLoginCompletionResult;
+import com.pabom.backend.auth.application.result.OAuthLoginResult;
+import com.pabom.backend.auth.domain.error.AuthErrorCode;
+import com.pabom.backend.event.application.service.ServerEventRecorder;
+import com.pabom.backend.event.domain.type.EventType;
+import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.user.application.service.TemporaryNicknameGenerator;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.entity.RefreshToken;
@@ -15,6 +17,7 @@ import com.pabom.backend.user.domain.repository.UserRepository;
 import com.pabom.backend.user.domain.type.UserStatus;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -24,7 +27,7 @@ public class OAuthLoginCompletionService {
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
-    private final LoginEventRepository loginEventRepository;
+    private final ServerEventRecorder serverEvents;
     private final ServiceTokenPort tokenProvider;
     private final TemporaryNicknameGenerator nicknameGenerator;
     private final Clock clock;
@@ -32,14 +35,14 @@ public class OAuthLoginCompletionService {
     public OAuthLoginCompletionService(
             UserRepository userRepository,
             RefreshTokenRepository refreshTokenRepository,
-            LoginEventRepository loginEventRepository,
+            ServerEventRecorder serverEvents,
             ServiceTokenPort tokenProvider,
             TemporaryNicknameGenerator nicknameGenerator,
             Clock clock
     ) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
-        this.loginEventRepository = loginEventRepository;
+        this.serverEvents = serverEvents;
         this.tokenProvider = tokenProvider;
         this.nicknameGenerator = nicknameGenerator;
         this.clock = clock;
@@ -47,13 +50,16 @@ public class OAuthLoginCompletionService {
 
     @Transactional
     public OAuthLoginCompletionResult complete(OAuthLoginResult socialLogin) {
+        if (socialLogin.email() == null || socialLogin.email().isBlank()) {
+            throw new BusinessException(AuthErrorCode.SOCIAL_EMAIL_REQUIRED);
+        }
+
         Instant loginAt = clock.instant();
         UserLookup lookup = findOrCreateUser(socialLogin, loginAt);
-        User user = lookup.user();
-
-        user.recordLogin(loginAt);
-        userRepository.save(user);
-        loginEventRepository.save(LoginEvent.succeeded(user.getId(), lookup.newUser(), loginAt));
+        lookup.user().recordLogin(socialLogin.email(), loginAt);
+        User user = userRepository.save(lookup.user());
+        serverEvents.record(EventType.LOGIN_SUCCEEDED, user.getId(), loginAt,
+                Map.of("is_new_user", lookup.newUser()));
 
         if (user.getStatus() == UserStatus.PENDING_TERMS) {
             IssuedToken signupToken = tokenProvider.issueSignupToken(user.getId(), loginAt);
@@ -85,7 +91,7 @@ public class OAuthLoginCompletionService {
 
     private UserLookup findOrCreateUser(OAuthLoginResult socialLogin, Instant loginAt) {
         return userRepository
-                .findByProviderAndProviderId(socialLogin.provider(), socialLogin.providerId())
+                .findByProviderAndProviderIdForUpdate(socialLogin.provider(), socialLogin.providerId())
                 .map(user -> new UserLookup(user, false))
                 .orElseGet(() -> {
                     String nickname = StringUtils.hasText(socialLogin.nickname())
@@ -97,7 +103,7 @@ public class OAuthLoginCompletionService {
                             nickname,
                             loginAt
                     );
-                    return new UserLookup(userRepository.save(user), true);
+                    return new UserLookup(user, true);
                 });
     }
 

@@ -1,0 +1,153 @@
+name: Production CI and Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  main-branch-name:
+    name: Check main PR source branch
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Require develop as the source branch
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+        run: |
+          if [ "$BRANCH_NAME" != "develop" ]; then
+            echo "::error::main pull requests must be opened from develop."
+            exit 1
+          fi
+
+  build:
+    # 수동 실행은 검증만 수행하고 같은 ref를 두 호출자가 검증하지 않도록 나눈다.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      production: true
+
+  deploy-prod:
+    name: Deploy Production
+    needs: build
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      vars.PROD_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: ${{ vars.PROD_AWS_REGION }}
+      AWS_ROLE_ARN: ${{ vars.PROD_AWS_ROLE_ARN }}
+      PROD_DEPLOY_BUCKET: ${{ vars.PROD_DEPLOY_BUCKET }}
+      PROD_INSTANCE_ID: ${{ vars.PROD_INSTANCE_ID }}
+      PROD_DEPLOY_PREFIX: deploy/prod/${{ github.sha }}/${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check production variables and main HEAD
+        run: |
+          set -euo pipefail
+          [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]
+          [[ "$AWS_ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$ ]]
+          [[ "$PROD_DEPLOY_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          [[ "$PROD_INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # 환경 승인 대기 중 main이 전진했거나 오래된 실행을 재시도한 경우 배포를 중단한다.
+          main_head=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          [[ "$main_head" == "$GITHUB_SHA" ]] || { echo "::error::This release is no longer main HEAD."; exit 1; }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pabom-prod-${{ github.sha }}
+          path: build/libs
+
+      - name: Configure production AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: pabom-prod-${{ github.run_id }}-${{ github.run_attempt }}
+          mask-aws-account-id: true
+
+      - name: Send verified bundle to production through S3 and SSM
+        id: deploy
+        run: |
+          set -euo pipefail
+          destination="s3://$PROD_DEPLOY_BUCKET/$PROD_DEPLOY_PREFIX"
+          (cd build/libs && sha256sum -c app.jar.sha256)
+          read -r jar_hash _ < build/libs/app.jar.sha256
+          script_hash=$(sha256sum deploy/deploy-prod.sh | cut -d ' ' -f1)
+          unit_hash=$(sha256sum deploy/pabom-prod.service | cut -d ' ' -f1)
+          [[ "$jar_hash" =~ ^[0-9a-f]{64}$ && "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,13}$ ]]
+          # 새 워크플로의 실행 번호는 1부터 시작하므로 기존 순서 기록보다 높은 구간을 사용한다.
+          deploy_order=$((100000000000000 + GITHUB_RUN_NUMBER))
+          for file in build/libs/app.jar deploy/deploy-prod.sh deploy/pabom-prod.service; do
+            aws s3 cp "$file" "$destination/${file##*/}" --only-show-errors
+          done
+          # 임시 작업 디렉터리와 매 실행별 S3 경로로 번들 충돌을 피한다.
+          # 원격 Bash에서 확장할 변수는 문자열에 그대로 전달한다.
+          # shellcheck disable=SC2016
+          remote_script=$(printf '%s\n' \
+            'set -Eeuo pipefail' \
+            'umask 077' \
+            'release_dir=$(mktemp -d /tmp/pabom-prod.XXXXXXXX)' \
+            'trap '\''rm -rf -- "$release_dir"'\'' EXIT' \
+            "source='$destination'" \
+            'for file in app.jar deploy-prod.sh pabom-prod.service; do' \
+            '  aws s3 cp --only-show-errors "$source/$file" "$release_dir/$file"' \
+            'done' \
+            'cd "$release_dir"' \
+            "printf '%s\\n' '$jar_hash  app.jar' '$script_hash  deploy-prod.sh' '$unit_hash  pabom-prod.service' | sha256sum -c -" \
+            "printf '%s\\n' '$jar_hash' > app.jar.sha256" \
+            "/bin/bash deploy-prod.sh app.jar app.jar.sha256 pabom-prod.service '$GITHUB_SHA' '$deploy_order'")
+          remote_command=$(printf '%s\n' "exec /bin/bash -s -- <<'PABOM_REMOTE_SCRIPT'" "$remote_script" 'PABOM_REMOTE_SCRIPT')
+          parameters=$(jq -cn --arg command "$remote_command" '{commands: [$command], executionTimeout: ["1200"]}')
+          # 번들을 올리는 동안 main이 전진할 수 있어 SSM 요청 직전에 다시 확인한다.
+          main_head=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          [[ "$main_head" == "$GITHUB_SHA" ]] || { echo "::error::This release is no longer main HEAD."; exit 1; }
+          command_id=$(aws ssm send-command --instance-ids "$PROD_INSTANCE_ID" \
+            --document-name AWS-RunShellScript --timeout-seconds 120 \
+            --comment "Pabom production $GITHUB_SHA" --parameters "$parameters" \
+            --query 'Command.CommandId' --output text)
+          [[ "$command_id" =~ ^[0-9a-f-]{36}$ ]]
+          echo "command-id=$command_id" >> "$GITHUB_OUTPUT"
+
+      - name: Report production deployment result
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command-id }}
+        run: |
+          set -euo pipefail
+          status=Pending
+          details='No response'
+          response_code=-1
+          deadline=$((SECONDS + 1380))
+          while ((SECONDS < deadline)); do
+            if result=$(aws ssm get-command-invocation --command-id "$COMMAND_ID" \
+                --instance-id "$PROD_INSTANCE_ID" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/dev/null); then
+              status=$(jq -r '.Status' <<< "$result")
+              details=$(jq -r '.StatusDetails // .Status' <<< "$result")
+              response_code=$(jq -r '.ResponseCode // -1' <<< "$result")
+              case "$status" in
+                Success|Cancelled|TimedOut|Failed) break ;;
+              esac
+            fi
+            sleep 5
+          done
+          # 원격 진단에는 접속 정보가 포함될 수 있으므로 GitHub에는 상태만 기록한다.
+          echo "SSM status: $status ($details), response code: $response_code"
+          printf '%s\n' "Production SHA: \`$GITHUB_SHA\` · SSM: \`$COMMAND_ID\` · Result: \`$status\`" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$status" == Success && "$details" == Success && "$response_code" == 0 ]]

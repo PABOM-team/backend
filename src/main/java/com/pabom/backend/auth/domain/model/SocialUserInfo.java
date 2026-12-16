@@ -5,7 +5,8 @@ import com.pabom.backend.auth.domain.exception.InvalidSocialUserInfoException;
 public record SocialUserInfo(
         OAuthProvider provider,
         String providerId,
-        String nickname
+        String nickname,
+        String email
 ) {
 
     public SocialUserInfo {
@@ -17,11 +18,11 @@ public record SocialUserInfo(
         }
     }
 
-    public static SocialUserInfo kakao(String providerId, String nickname) {
-        return new SocialUserInfo(OAuthProvider.KAKAO, providerId, nickname);
+    public static SocialUserInfo kakao(String providerId, String nickname, String email) {
+        return new SocialUserInfo(OAuthProvider.KAKAO, providerId, nickname, email);
     }
 
-    public static SocialUserInfo google(String providerId, String nickname) {
-        return new SocialUserInfo(OAuthProvider.GOOGLE, providerId, nickname);
+    public static SocialUserInfo google(String providerId, String nickname, String email) {
+        return new SocialUserInfo(OAuthProvider.GOOGLE, providerId, nickname, email);
     }
 }

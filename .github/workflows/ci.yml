@@ -1,64 +1,222 @@
-name: CI
+name: Shared CI
 
 on:
-  push:
-    branches:
-      - main
-      - develop
-  pull_request:
-    branches:
-      - main
-      - develop
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      production:
+        description: 운영 프로필 및 기존 스키마 업그레이드 검증 여부
+        required: true
+        type: boolean
 
-# 소스 조회에 필요한 최소 권한만 부여한다.
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build and validate
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-build-${{ inputs.production }}-${{ github.ref }}
+      cancel-in-progress: true
 
     # CI에서만 사용하는 일회성 MySQL 접속 정보다.
     env:
-      SPRING_PROFILES_ACTIVE: local
+      SPRING_PROFILES_ACTIVE: ci
       DB_HOST: 127.0.0.1
       DB_PORT: 3306
       DB_NAME: pabom_ci
       DB_USERNAME: pabom_ci
-      DB_PASSWORD: ci_password
+      DB_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     services:
       mysql:
         image: mysql:8.4
         env:
-          MYSQL_ROOT_PASSWORD: ci_root_password
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
           MYSQL_DATABASE: pabom_ci
           MYSQL_USER: pabom_ci
-          MYSQL_PASSWORD: ci_password
+          MYSQL_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_password --silent"
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u$MYSQL_USER -p$MYSQL_PASSWORD --silent"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
 
     steps:
-      - name: 소스 코드 가져오기
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Java 21 설정
+      - name: Verify main migration history
+        if: inputs.production && (github.base_ref == 'main' || github.ref == 'refs/heads/main')
+        id: migration-history
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --unshallow origin main
+          base="${BASE_SHA:-origin/main}"
+          if [[ "$base" =~ ^0+$ ]]; then
+            base=origin/main
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$base"
+          fi
+          target=$(bash deploy/check-migration-history.sh "$base")
+          [[ "$target" =~ ^[0-9]{14}$ ]]
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Gradle 설정
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Gradle Wrapper 실행 권한 설정
+      - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: 빌드 및 테스트
-        run: ./gradlew clean build
+      - name: Verify CI MySQL service
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Spring profile: $SPRING_PROFILES_ACTIVE"
+          echo "JDBC target: mysql://$DB_HOST:$DB_PORT/$DB_NAME"
+          docker inspect --format='{{.State.Health.Status}}' '${{ job.services.mysql.id }}' | grep -Fx healthy
+
+      - name: 1. Compile source
+        run: ./gradlew clean compileJava --no-daemon
+
+      - name: 2. Run automated tests
+        run: ./gradlew test --no-daemon
+
+      - name: 3. Build executable JAR and verify Flyway migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew bootJar --no-daemon
+          test -f build/libs/app.jar
+          migration_count="$(jar tf build/libs/app.jar | grep -Ec '^BOOT-INF/classes/db/migration/V[^/]+__[^/]+\.sql$' || true)"
+          if [ "$migration_count" -eq 0 ]; then
+            echo "::error::No versioned Flyway migration was packaged in app.jar."
+            exit 1
+          fi
+          echo "Verified $migration_count Flyway migration file(s) in app.jar."
+
+      - name: Seed the existing schema for the main upgrade check
+        if: steps.migration-history.outcome == 'success'
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          MIGRATION_TARGET: ${{ steps.migration-history.outputs.target }}
+        run: |
+          set -euo pipefail
+          export DB_URL="jdbc:mysql://$DB_HOST:$DB_PORT/$DB_NAME?useSSL=false&allowPublicKeyRetrieval=true"
+          java -Dloader.main=com.pabom.backend.deployment.FlywayReleaseCheck -cp build/libs/app.jar \
+            org.springframework.boot.loader.launch.PropertiesLauncher seed-ci "$MIGRATION_TARGET"
+          # 업그레이드에 기존 행이 포함되도록 초기 스키마에 사용자를 추가한다.
+          docker exec "$MYSQL_CONTAINER" sh -ec '
+            export MYSQL_PWD="$MYSQL_PASSWORD"
+            mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -e "INSERT INTO users (provider, provider_id, nickname, status, last_login_at, created_at, updated_at) VALUES (\"GOOGLE\", \"ci-upgrade-check\", \"CI\", \"ACTIVE\", NOW(), NOW(), NOW());"
+          '
+
+      - name: 4. Validate application startup and migrations on MySQL 8.4
+        env:
+          CHECK_UPGRADE: ${{ steps.migration-history.outcome == 'success' }}
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          startup_check() (
+            log_file="$1"
+            java -jar build/libs/app.jar --server.port=18080 > "$log_file" 2>&1 &
+            app_pid=$!
+            trap 'kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true' EXIT
+
+            for _ in {1..60}; do
+              if curl --fail --silent --max-time 3 http://127.0.0.1:18080/api/v1/health > /dev/null; then
+                return 0
+              fi
+              if ! kill -0 "$app_pid" 2>/dev/null; then
+                break
+              fi
+              sleep 2
+            done
+
+            echo "::error::Application did not become healthy after Flyway migration and JPA validation."
+            cat "$log_file"
+            return 1
+          )
+
+          if [[ "$CHECK_UPGRADE" == true ]]; then
+            # main은 prod 프로필을 동일한 임시 MySQL과 검증 전용 설정으로 실행한다.
+            export SPRING_PROFILES_ACTIVE=prod
+            export JWT_SECRET=ci-only-jwt-secret-at-least-32-bytes
+            export EXPORT_HMAC_SECRET=ci-only-export-secret-at-least-32-bytes
+            export KAKAO_CLIENT_ID=ci-kakao-id KAKAO_CLIENT_SECRET=ci-kakao-secret
+            export GOOGLE_CLIENT_ID=ci-google-id GOOGLE_CLIENT_SECRET=ci-google-secret
+            export AUTH_ALLOWED_ORIGINS=https://pabom.app S3_BUCKET=pabom-ci
+            export DB_URL="jdbc:mysql://$DB_HOST:$DB_PORT/$DB_NAME?useSSL=false&allowPublicKeyRetrieval=true"
+            flyway_check() {
+              java -Dloader.main=com.pabom.backend.deployment.FlywayReleaseCheck -cp build/libs/app.jar \
+                org.springframework.boot.loader.launch.PropertiesLauncher "$1"
+            }
+            mysql_ci() {
+              docker exec "$MYSQL_CONTAINER" sh -ec '
+                export MYSQL_PWD="$MYSQL_PASSWORD"
+                mysql -NB -u "$MYSQL_USER" "$MYSQL_DATABASE" -e "$1"
+              ' sh "$1"
+            }
+            flyway_check inspect
+            startup_check build/mysql-upgrade-check.log
+            flyway_check validate
+            test "$(mysql_ci "SELECT COUNT(*) FROM users WHERE provider_id = 'ci-upgrade-check'")" = 1
+            # 새 연결에서 빈 DB 설치도 재현한다. 이 계정의 권한은 일회성 CI 스키마에 한정된다.
+            mysql_ci 'DROP DATABASE pabom_ci; CREATE DATABASE pabom_ci;'
+          fi
+
+          startup_check build/mysql-startup-check.log
+          if [[ "$CHECK_UPGRADE" == true ]]; then
+            flyway_check inspect
+            flyway_check validate
+          fi
+
+      - name: Upload validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-reports-${{ github.sha }}
+          path: |
+            build/reports/tests/test/
+            build/test-results/test/
+            build/mysql-startup-check.log
+            build/mysql-upgrade-check.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload DEV deployment artifact
+        if: ${{ !inputs.production && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pabom-dev-${{ github.sha }}
+          path: build/libs/app.jar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record checksum of the validated PROD artifact
+        if: inputs.production && (github.base_ref == 'main' || github.ref == 'refs/heads/main')
+        working-directory: build/libs
+        run: sha256sum app.jar > app.jar.sha256
+
+      - name: Upload PROD deployment artifact
+        if: inputs.production && (github.base_ref == 'main' || github.ref == 'refs/heads/main')
+        uses: actions/upload-artifact@v4
+        with:
+          name: pabom-prod-${{ github.sha }}
+          path: |
+            build/libs/app.jar
+            build/libs/app.jar.sha256
+          if-no-files-found: error
+          retention-days: 7

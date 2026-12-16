@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 
+import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand;
 import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand.Agreement;
 import com.pabom.backend.agreement.domain.type.AgreementType;
@@ -44,9 +45,12 @@ class AgreementCompletionRollbackTest {
     @MockitoSpyBean
     private UserRepository userRepository;
 
+    @Autowired private LoginEventJpaRepository events;
+
     @BeforeEach
     void setUp() {
         agreementJpaRepository.deleteAll();
+        events.deleteAll();
         userJpaRepository.deleteAll();
     }
 
@@ -70,6 +74,7 @@ class AgreementCompletionRollbackTest {
                 .isInstanceOf(DataAccessResourceFailureException.class);
 
         assertThat(agreementJpaRepository.count()).isZero();
+        assertThat(events.count()).isZero();
         assertThat(userJpaRepository.findById(pendingUser.getId()).orElseThrow().getStatus())
                 .isEqualTo(UserStatus.PENDING_TERMS);
     }

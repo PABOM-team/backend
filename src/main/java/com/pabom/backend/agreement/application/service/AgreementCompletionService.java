@@ -1,16 +1,18 @@
 package com.pabom.backend.agreement.application.service;
 
-import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand;
 import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand.Agreement;
+import com.pabom.backend.agreement.application.command.CompleteAgreementsCommand;
 import com.pabom.backend.agreement.application.result.AgreementCompletionResult;
 import com.pabom.backend.agreement.domain.entity.UserAgreement;
 import com.pabom.backend.agreement.domain.error.AgreementErrorCode;
 import com.pabom.backend.agreement.domain.repository.UserAgreementRepository;
 import com.pabom.backend.agreement.domain.service.AgreementVersionPolicy;
 import com.pabom.backend.agreement.domain.type.AgreementType;
-import com.pabom.backend.auth.application.port.ServiceTokenPort;
 import com.pabom.backend.auth.application.port.ServiceTokenPort.IssuedToken;
+import com.pabom.backend.auth.application.port.ServiceTokenPort;
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
+import com.pabom.backend.event.application.service.ServerEventRecorder;
+import com.pabom.backend.event.domain.type.EventType;
 import com.pabom.backend.global.error.BusinessException;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.domain.repository.UserRepository;
@@ -19,6 +21,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,19 +34,22 @@ public class AgreementCompletionService {
     private final UserAgreementRepository userAgreementRepository;
     private final AgreementVersionPolicy versionPolicy;
     private final Clock clock;
+    private final ServerEventRecorder serverEvents;
 
     public AgreementCompletionService(
             ServiceTokenPort tokenProvider,
             UserRepository userRepository,
             UserAgreementRepository userAgreementRepository,
             AgreementVersionPolicy versionPolicy,
-            Clock clock
+            Clock clock,
+            ServerEventRecorder serverEvents
     ) {
         this.tokenProvider = tokenProvider;
         this.userRepository = userRepository;
         this.userAgreementRepository = userAgreementRepository;
         this.versionPolicy = versionPolicy;
         this.clock = clock;
+        this.serverEvents = serverEvents;
     }
 
     @Transactional
@@ -52,7 +58,7 @@ public class AgreementCompletionService {
             CompleteAgreementsCommand command
     ) {
         Long userId = tokenProvider.validateSignupToken(signupToken);
-        User user = userRepository.findById(userId)
+        User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new BusinessException(AuthErrorCode.INVALID_TOKEN));
         if (user.getStatus() != UserStatus.PENDING_TERMS) {
             throw new BusinessException(AuthErrorCode.INVALID_TOKEN);
@@ -76,6 +82,10 @@ public class AgreementCompletionService {
         userAgreementRepository.saveAll(histories);
         user.activate(completedAt);
         userRepository.save(user);
+        boolean marketingOptIn = agreements.stream()
+                .anyMatch(agreement -> agreement.type() == AgreementType.MARKETING && agreement.agreed());
+        serverEvents.record(EventType.SIGNUP_COMPLETED, userId, completedAt,
+                Map.of("marketing_opt_in", marketingOptIn));
 
         IssuedToken accessToken = tokenProvider.issueAccessToken(userId, completedAt);
         return new AgreementCompletionResult(

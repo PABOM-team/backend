@@ -7,7 +7,7 @@ class SocialUserInfoTest {
 
     @Test
     void allowsKakaoProfileWithoutNicknameForTemporaryNicknameFallback() {
-        SocialUserInfo userInfo = SocialUserInfo.kakao("123", null);
+        SocialUserInfo userInfo = SocialUserInfo.kakao("123", null, "user@example.com");
 
         assertThat(userInfo.nickname()).isNull();
     }
