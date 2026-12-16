@@ -37,7 +37,9 @@ public final class HandoverDtos {
 
     public record ShareRequest(
             @Schema(defaultValue = "true", nullable = true) @JsonDeserialize(using = StrictBooleanDeserializer.class) Boolean routines,
-            @Schema(defaultValue = "14", allowableValues = {"14", "28"}, nullable = true) @JsonDeserialize(using = StrictLongDeserializer.class) Long recordDays,
+            @Schema(defaultValue = "14", allowableValues = {"0", "14", "28"}, nullable = true,
+                    description = "0은 최근 기록 넘기지 않음, 14와 28은 KST 오늘을 포함한 공유 기간입니다. 생략 또는 null이면 14일입니다.")
+             @JsonDeserialize(using = StrictLongDeserializer.class) Long recordDays,
             @Size(max = 10) @Schema(nullable = true, description = "중복 없는 사진첩 파일 ID. 기본 빈 배열.")
             @JsonDeserialize(contentUsing = StrictLongDeserializer.class) List<@NotNull @Positive Long> photoIds) {}
 
@@ -53,7 +55,8 @@ public final class HandoverDtos {
 
     public record Created(String code, String url, HandoverStatus status, OffsetDateTime expiresAt,
             SnapshotPreview snapshotPreview) {}
-    public record SnapshotPreview(int routinesCount, int historyCount, boolean hasPhoto, int photoCount) {}
+    public record SnapshotPreview(@Schema(description = "미리보기에 표시되는 활성 루틴 수") int routinesCount,
+            @Schema(description = "공유 기록 수. 기록이 없으면 0.") int historyCount, boolean hasPhoto, int photoCount) {}
     public enum CannotAcceptReason { LOGIN_REQUIRED, SELF, NOT_ACTIVE }
 
     @Schema(oneOf = {ActivePreview.class, InactivePreview.class})
@@ -61,8 +64,11 @@ public final class HandoverDtos {
 
     public record ActivePreview(String code, HandoverStatus status, OffsetDateTime expiresAt, LocalDate handoverDate,
             @Schema(nullable = true) String senderNickname, PreviewPet pet, @Schema(nullable = true) Photo photo,
-            @Schema(nullable = true) List<PreviewRoutine> routines,
-            int recordDays, int historyCount, List<History> history, List<AlbumPhoto> photos,
+            @Schema(nullable = true, description = "공유한 활성 루틴 목록. 체크리스트 미공유 시 null, 활성 루틴이 없으면 빈 배열.")
+            List<PreviewRoutine> routines,
+            int recordDays, int historyCount,
+            @Schema(description = "기록 미공유 또는 공유 기간 내 기록 0건이면 빈 배열.") List<History> history,
+            List<AlbumPhoto> photos,
             boolean canAccept, @Schema(nullable = true) CannotAcceptReason cannotAcceptReason) implements Preview {}
 
     public record InactivePreview(String code, HandoverStatus status, OffsetDateTime expiresAt,

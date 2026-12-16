@@ -20,6 +20,11 @@ final class HandoverOpenApiExamples {
             "share":{"routines":true,"recordDays":14,"photoIds":[101]},"shareSenderNickname":true,"consentAgreed":true}
             """;
 
+    static final String CREATE_NO_HISTORY = """
+            {"clientRequestId":"550e8400-e29b-41d4-a716-446655440000","petId":12,"handoverDate":"2026-12-08",
+            "share":{"routines":true,"recordDays":0,"photoIds":[]},"shareSenderNickname":false,"consentAgreed":true}
+            """;
+
     static final String ACCEPT = """
             {"clientRequestId":"550e8400-e29b-41d4-a716-446655440001","name":"모찌","hatchedOn":"2026-04-10",
             "stageCertainty":"CONFIRMED","lifeStageId":2,"acquiredOn":"2026-12-08","importRoutines":true}
@@ -29,6 +34,12 @@ final class HandoverOpenApiExamples {
             {"code":"Xk7mPq2RtYzA","url":"https://dev.pabom.app/h/Xk7mPq2RtYzA","status":"ACTIVE",
             "expiresAt":"2026-12-15T18:00:00+09:00",
             "snapshotPreview":{"routinesCount":1,"historyCount":1,"hasPhoto":true,"photoCount":1}}
+            """ + SUCCESS_END + COLLECTION_META;
+
+    static final String CREATED_EMPTY_HISTORY = SUCCESS + """
+            {"code":"Xk7mPq2RtYzA","url":"https://dev.pabom.app/h/Xk7mPq2RtYzA","status":"ACTIVE",
+            "expiresAt":"2026-12-15T18:00:00+09:00",
+            "snapshotPreview":{"routinesCount":0,"historyCount":0,"hasPhoto":false,"photoCount":0}}
             """ + SUCCESS_END + COLLECTION_META;
 
     static final String PREVIEW = SUCCESS + """
@@ -68,6 +79,15 @@ final class HandoverOpenApiExamples {
             "itemName":"급여","outcome":"DONE","feedingOutcome":null,"valueNum":null,"unit":null}],
             "photos":[],
             "canAccept":true,"cannotAcceptReason":null}
+            """ + SUCCESS_END + CARD_META;
+
+    static final String PREVIEW_NO_HISTORY = SUCCESS + """
+            {"code":"Xk7mPq2RtYzA","status":"ACTIVE","expiresAt":"2026-12-15T18:00:00+09:00",
+            "handoverDate":"2026-12-08","senderNickname":null,
+            "pet":{"name":"모찌","species":{"id":1,"commonName":"크레스티드 게코"},"morph":"달마시안",
+            "hatchedOn":"2026-04-10","lifeStage":{"id":2,"name":"준성체","certainty":"CONFIRMED"},"sex":"UNKNOWN"},
+            "photo":null,"routines":[],"recordDays":0,"historyCount":0,"history":[],"photos":[],
+            "canAccept":false,"cannotAcceptReason":"LOGIN_REQUIRED"}
             """ + SUCCESS_END + CARD_META;
 
     static final String PREVIEW_SELF = SUCCESS + """
@@ -158,9 +178,6 @@ final class HandoverOpenApiExamples {
 
     static final String HANDOVER_NOT_FOUND = ERROR + "HANDOVER_NOT_FOUND" + MESSAGE
             + "인계 카드를 찾을 수 없습니다." + ERROR_END;
-
-    static final String HANDOVER_RECORD_REQUIRED = ERROR + "HANDOVER_RECORD_REQUIRED" + MESSAGE
-            + "선택한 기간 내 인계할 관리 기록이 없습니다." + ERROR_END;
 
     static final String HATCHED_AT_INVALID = ERROR + "HATCHED_AT_INVALID" + MESSAGE
             + "부화일은 미래일 수 없습니다." + ERROR_END;

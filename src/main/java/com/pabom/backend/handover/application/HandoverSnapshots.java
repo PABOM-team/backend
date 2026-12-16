@@ -9,7 +9,6 @@ import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.domain.type.FileStatus;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
 import com.pabom.backend.global.error.BusinessException;
-import com.pabom.backend.handover.domain.HandoverError;
 import com.pabom.backend.handover.presentation.HandoverDtos.*;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.record.application.service.RecordService;
@@ -47,16 +46,6 @@ class HandoverSnapshots {
 
     HandoverSnapshot capture(Pet pet, boolean shareRoutines, int recordDays, List<Long> selected, Instant now) {
         Long userId = pet.getUserId();
-        var today = dueDates.toServiceDate(now);
-        var from = today.minusDays(recordDays - 1L).atStartOfDay(ZONE).toInstant();
-        var until = today.plusDays(1).atStartOfDay(ZONE).toInstant();
-        var history = records.findByUserIdAndPetIdAndDeletedAtIsNullAndOccurredAtGreaterThanEqualAndOccurredAtLessThanOrderByOccurredAtDescIdDesc(
-                userId, pet.getId(), from, until);
-        if (history.isEmpty()) throw new BusinessException(HandoverError.HANDOVER_RECORD_REQUIRED);
-
-        Map<Long, CareItem> itemMap = items.findAllById(history.stream().map(CareRecord::getCareItemId).distinct().toList())
-                .stream().collect(Collectors.toMap(CareItem::getId, Function.identity()));
-        var historySnapshot = history.stream().map(record -> history(record, itemMap.get(record.getCareItemId()))).toList();
         var photos = album(pet, selected);
         Long representative = pet.getPhotoFileId();
         if (representative != null) {
@@ -66,7 +55,22 @@ class HandoverSnapshots {
         }
         return new HandoverSnapshot(previewPet(pet), pet.getMorphs().stream().map(Morph::getId).toList(),
                 pet.getCustomMorph(), pet.getSexCertainty(), representative, photos,
-                shareRoutines ? checklist(pet) : null, historySnapshot);
+                shareRoutines ? checklist(pet) : null, captureHistory(pet, recordDays, now));
+    }
+
+    private List<HandoverSnapshot.RecordItem> captureHistory(Pet pet, int recordDays, Instant now) {
+        if (recordDays == 0) return List.of();
+
+        var today = dueDates.toServiceDate(now);
+        var from = today.minusDays(recordDays - 1L).atStartOfDay(ZONE).toInstant();
+        var until = today.plusDays(1).atStartOfDay(ZONE).toInstant();
+        var history = records.findByUserIdAndPetIdAndDeletedAtIsNullAndOccurredAtGreaterThanEqualAndOccurredAtLessThanOrderByOccurredAtDescIdDesc(
+                pet.getUserId(), pet.getId(), from, until);
+        if (history.isEmpty()) return List.of();
+
+        Map<Long, CareItem> itemMap = items.findAllById(history.stream().map(CareRecord::getCareItemId).distinct().toList())
+                .stream().collect(Collectors.toMap(CareItem::getId, Function.identity()));
+        return history.stream().map(record -> history(record, itemMap.get(record.getCareItemId()))).toList();
     }
 
     private PreviewPet previewPet(Pet pet) {
