@@ -1,5 +1,6 @@
 package com.pabom.backend.health;
 
+import com.pabom.backend.global.monitoring.OperationalEvents;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -7,7 +8,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.actuate.health.CompositeHealth;
 import org.springframework.boot.actuate.health.HealthComponent;
 import org.springframework.boot.actuate.health.HealthEndpoint;
 import org.springframework.boot.actuate.health.Status;
@@ -48,11 +51,17 @@ public class HealthController {
             )
     })
     @GetMapping("/health")
-    public ResponseEntity<HealthResponse> health() {
+    public ResponseEntity<HealthResponse> health(HttpServletRequest request) {
         HealthComponent health = healthEndpoint.health();
         HttpStatus responseStatus = Status.UP.equals(health.getStatus())
                 ? HttpStatus.OK
                 : HttpStatus.SERVICE_UNAVAILABLE;
+        if (responseStatus == HttpStatus.SERVICE_UNAVAILABLE && health instanceof CompositeHealth composite) {
+            HealthComponent db = composite.getComponents().get("db");
+            if (db != null && !Status.UP.equals(db.getStatus())) {
+                OperationalEvents.describeDbHealthFailure(request);
+            }
+        }
 
         return ResponseEntity
                 .status(responseStatus)

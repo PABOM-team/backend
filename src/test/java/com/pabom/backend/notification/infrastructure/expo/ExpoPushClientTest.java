@@ -10,6 +10,10 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.pabom.backend.global.monitoring.OperationalEvents;
 import com.pabom.backend.notification.application.port.PushSenderPort.PushMessage;
 import com.pabom.backend.notification.application.port.PushSenderPort.Receipt;
 import com.pabom.backend.notification.application.port.PushSenderPort.SendTicket;
@@ -18,8 +22,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -35,15 +41,25 @@ class ExpoPushClientTest {
     private MockRestServiceServer server;
     private List<Duration> sleeps;
     private ExpoPushClient client;
+    private final Logger operationalLogger = (Logger) LoggerFactory.getLogger(OperationalEvents.LOGGER_NAME);
+    private final ListAppender<ILoggingEvent> events = new ListAppender<>();
 
     @BeforeEach
     void setUp() {
+        events.start();
+        operationalLogger.addAppender(events);
         RestTemplate restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
         sleeps = new ArrayList<>();
         client = new ExpoPushClient(restTemplate,
                 new ExpoPushProperties("expo-secret", null, 3, Duration.ofMillis(100), null, null),
                 sleeps::add);
+    }
+
+    @AfterEach
+    void detachOperationalEvents() {
+        operationalLogger.detachAppender(events);
+        events.stop();
     }
 
     @Test
@@ -79,6 +95,7 @@ class ExpoPushClientTest {
         assertThat(tickets.get(0)).isEqualTo(SendTicket.ok("ticket-1"));
         assertThat(tickets.get(1).ok()).isFalse();
         assertThat(tickets.get(1).isDeviceNotRegistered()).isTrue();
+        assertThat(events.list).isEmpty();
         server.verify();
     }
 
@@ -109,12 +126,14 @@ class ExpoPushClientTest {
 
         assertThat(tickets).singleElement().matches(SendTicket::ok);
         assertThat(sleeps).containsExactly(Duration.ofMillis(100), Duration.ofMillis(200));
+        assertThat(events.list).isEmpty();
         server.verify();
     }
 
     @Test
     void givesUpAfterMaxAttemptsAndReportsFailedTickets() {
-        server.expect(times(3), requestTo(SEND_URL)).andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+        server.expect(times(3), requestTo(SEND_URL)).andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE)
+                .body("private-expo-response\n{\"event\":\"fake-event\"}"));
 
         List<SendTicket> tickets = client.send(List.of(message("ExponentPushToken[a]"), message("ExponentPushToken[b]")));
 
@@ -123,6 +142,12 @@ class ExpoPushClientTest {
             assertThat(ticket.isDeviceNotRegistered()).isFalse();
         });
         assertThat(sleeps).hasSize(2);
+        assertThat(events.list).singleElement().satisfies(event -> {
+            assertThat(event.getThrowableProxy()).isNull();
+            assertThat(event.getFormattedMessage()).contains("\"event\":\"RETRIES_EXHAUSTED\"",
+                    "\"area\":\"EXPO\"", "\"operation\":\"EXPO_SEND\"")
+                    .doesNotContain("ExponentPushToken", "expo-secret", "private-expo-response", "fake-event", "\n");
+        });
         server.verify();
     }
 
@@ -134,6 +159,8 @@ class ExpoPushClientTest {
 
         assertThat(tickets).singleElement().matches(ticket -> !ticket.ok());
         assertThat(sleeps).isEmpty();
+        assertThat(events.list).singleElement().satisfies(event ->
+                assertThat(event.getFormattedMessage()).contains("\"event\":\"UPSTREAM_FAILURE\""));
         server.verify();
     }
 

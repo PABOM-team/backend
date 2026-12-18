@@ -52,6 +52,10 @@ app:
       access-token: ${EXPO_ACCESS_TOKEN:}
 
 management:
+  prometheus:
+    metrics:
+      export:
+        enabled: false
   endpoints:
     web:
       exposure:
@@ -62,3 +66,25 @@ management:
 
 server:
   shutdown: graceful
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev | prod
+
+management:
+  server:
+    address: 127.0.0.1
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  metrics:
+    distribution:
+      slo:
+        http.server.requests: 10ms,25ms,50ms,100ms,250ms,500ms,1s,2s,5s,10s,30s

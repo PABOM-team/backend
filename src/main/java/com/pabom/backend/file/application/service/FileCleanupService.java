@@ -5,6 +5,8 @@ import com.pabom.backend.file.domain.type.FilePurpose;
 import com.pabom.backend.file.domain.type.FileStatus;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
 import com.pabom.backend.file.infrastructure.persistence.SharedPhotoObjectRepository;
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.record.domain.entity.CareRecord;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
@@ -96,6 +98,7 @@ public class FileCleanupService {
                 log.info("File cleanup completed S3 and DB deletion. fileId={}", id);
             }
         } catch (RuntimeException failure) {
+            OperationalEvents.taskFailed(Operation.FILE_CLEANUP, failure);
             log.warn("File cleanup failed; retry pending. fileId={}, failure={}", id,
                     failure.getClass().getSimpleName());
             try {
@@ -103,6 +106,7 @@ public class FileCleanupService {
                         .filter(file -> file.getCleanupRetryAt() != null)
                         .ifPresent(file -> file.deferCleanup(clock.instant().plusMillis(retryDelayMs))));
             } catch (RuntimeException retryFailure) {
+                OperationalEvents.taskFailed(Operation.FILE_CLEANUP_RETRY, retryFailure);
                 log.warn("File cleanup retry time could not be updated. fileId={}, failure={}", id,
                         retryFailure.getClass().getSimpleName());
             }
