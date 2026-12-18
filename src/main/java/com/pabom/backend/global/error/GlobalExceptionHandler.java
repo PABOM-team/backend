@@ -15,6 +15,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 @Slf4j
@@ -118,6 +119,14 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         BaseErrorCode errorCode = AuthErrorCode.VALIDATION_FAILED;
+        ErrorBody error = new ErrorBody(errorCode.getCode(), errorCode.getMessage(), null);
+        return ResponseEntity.status(errorCode.getStatus())
+                .body(ApiResponseBody.fail(error, request));
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponseBody<Void>> handleNoResourceFound(HttpServletRequest request) {
+        BaseErrorCode errorCode = GlobalErrorCode.RESOURCE_NOT_FOUND;
         ErrorBody error = new ErrorBody(errorCode.getCode(), errorCode.getMessage(), null);
         return ResponseEntity.status(errorCode.getStatus())
                 .body(ApiResponseBody.fail(error, request));
