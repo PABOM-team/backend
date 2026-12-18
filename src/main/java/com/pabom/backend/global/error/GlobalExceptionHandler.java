@@ -2,6 +2,7 @@ package com.pabom.backend.global.error;
 
 import com.pabom.backend.auth.domain.error.AuthErrorCode;
 import com.pabom.backend.file.domain.error.FileErrorCode;
+import com.pabom.backend.global.monitoring.OperationalEvents;
 import com.pabom.backend.global.response.ApiResponseBody;
 import com.pabom.backend.global.response.ApiResponseBody.ErrorBody;
 import jakarta.servlet.http.HttpServletRequest;
@@ -27,6 +28,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         BaseErrorCode errorCode = exception.errorCode();
+        OperationalEvents.describeHttpFailure(request, errorCode, exception);
         log.warn(
                 "HTTP error response. status={} code={} method={} uri={}",
                 errorCode.getStatus().value(),
@@ -144,6 +146,7 @@ public class GlobalExceptionHandler {
             log.error("Unhandled exception occurred. uri={}", request.getRequestURI(), exception);
         }
         BaseErrorCode errorCode = GlobalErrorCode.INTERNAL_SERVER_ERROR;
+        OperationalEvents.describeHttpFailure(request, errorCode, exception);
         ErrorBody error = new ErrorBody(errorCode.getCode(), errorCode.getMessage(), null);
         return ResponseEntity.status(errorCode.getStatus())
                 .body(ApiResponseBody.fail(error, request));

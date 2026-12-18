@@ -7,6 +7,9 @@ import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.error.FileErrorCode;
 import com.pabom.backend.file.domain.repository.FileRepository;
 import com.pabom.backend.global.error.BusinessException;
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Area;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Clock;
@@ -170,7 +173,8 @@ public class FileUploadService {
                 if (status != STATUS_COMMITTED) {
                     try {
                         fileStoragePort.delete(storageKey);
-                    } catch (RuntimeException ignored) {
+                    } catch (RuntimeException cleanupFailure) {
+                        OperationalEvents.dependencyFailed(Area.S3, Operation.UPLOAD_ROLLBACK, cleanupFailure);
                         // The original transaction failure must remain the primary failure.
                     }
                 }
@@ -183,6 +187,7 @@ public class FileUploadService {
         try {
             fileStoragePort.delete(storageKey);
         } catch (RuntimeException cleanupException) {
+            OperationalEvents.dependencyFailed(Area.S3, Operation.UPLOAD_ROLLBACK, cleanupException);
             originalException.addSuppressed(cleanupException);
         }
     }

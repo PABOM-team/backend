@@ -2,6 +2,8 @@ package com.pabom.backend.pet.application.service;
 
 import com.pabom.backend.file.application.service.FileCleanupService;
 import com.pabom.backend.file.infrastructure.persistence.FileJpaRepository;
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.pet.domain.entity.Pet;
 import com.pabom.backend.pet.infrastructure.persistence.PetJpaRepository;
 import com.pabom.backend.record.infrastructure.persistence.CareRecordJpaRepository;
@@ -50,6 +52,7 @@ public class PetCleanupService {
                 fileCleanup.processReleasedFiles(released);
             }
         } catch (RuntimeException failure) {
+            OperationalEvents.taskFailed(Operation.PET_CLEANUP, failure);
             log.warn("Pet cleanup failed and will be retried. petId={}", petId, failure);
         }
     }

@@ -1,5 +1,7 @@
 package com.pabom.backend.pet.infrastructure.scheduling;
 
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.pet.application.service.PetCleanupService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,6 +18,6 @@ public class PetCleanupScheduler {
             initialDelayString = "${app.pet.cleanup-interval-ms:300000}"
     )
     public void cleanUpDeletedPets() {
-        cleanupService.processDuePets();
+        OperationalEvents.runScheduled(Operation.PET_CLEANUP, cleanupService::processDuePets);
     }
 }
