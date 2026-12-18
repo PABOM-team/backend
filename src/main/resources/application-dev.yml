@@ -19,6 +19,10 @@ spring:
 server:
   forward-headers-strategy: framework
 
+management:
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9080}
+
 app:
   handover:
     frontend-url: ${HANDOVER_FRONTEND_URL:https://dev.pabom.app}

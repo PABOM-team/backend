@@ -1,5 +1,7 @@
 package com.pabom.backend.user.application.service;
 
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.agreement.domain.repository.UserAgreementRepository;
 import com.pabom.backend.event.domain.repository.LoginEventRepository;
 import com.pabom.backend.file.application.service.FileCleanupService;
@@ -102,10 +104,13 @@ public class WithdrawalCleanupService {
 
             // DB 참조가 커밋된 다음 즉시 파일을 처리한다. 미등록 파일의 유예 시간도 기다리지 않는다.
             if (!fileCleanup.processWithdrawnOwner(userId)) {
-                throw new IllegalStateException("Withdrawal file cleanup remains pending");
+                throw new FileCleanupPending();
             }
             transactions.executeWithoutResult(status -> requiredJob(jobId).complete(clock.instant()));
         } catch (RuntimeException failure) {
+            if (!(failure instanceof FileCleanupPending)) {
+                OperationalEvents.taskFailed(Operation.WITHDRAWAL_CLEANUP, failure);
+            }
             log.warn("Withdrawal cleanup failed. jobId={}", jobId, failure);
             transactions.executeWithoutResult(status -> {
                 WithdrawalCleanupJob job = requiredJob(jobId);
@@ -122,5 +127,12 @@ public class WithdrawalCleanupService {
     private WithdrawalCleanupJob requiredJob(Long jobId) {
         return jobRepository.findById(jobId)
                 .orElseThrow(() -> new IllegalStateException("Cleanup job not found: " + jobId));
+    }
+
+    private static class FileCleanupPending extends IllegalStateException {
+
+        FileCleanupPending() {
+            super("Withdrawal file cleanup remains pending");
+        }
     }
 }

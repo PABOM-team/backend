@@ -1,5 +1,7 @@
 package com.pabom.backend.notification.application.service;
 
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.notification.application.port.CareTaskQueryPort;
 import com.pabom.backend.notification.application.port.CareTaskQueryPort.PetDueTasks;
 import com.pabom.backend.notification.application.port.PushSenderPort;
@@ -79,6 +81,7 @@ public class CareReminderService {
                 contents.put(userId, messageFactory.create(tasks));
                 claimedUserIds.add(userId);
             } catch (RuntimeException exception) {
+                OperationalEvents.taskFailed(Operation.CARE_REMINDER_PREPARATION, exception);
                 log.warn("Care reminder preparation failed. userId={}", userId, exception);
             }
         }

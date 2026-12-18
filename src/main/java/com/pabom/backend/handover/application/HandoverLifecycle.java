@@ -1,6 +1,8 @@
 package com.pabom.backend.handover.application;
 
 import com.pabom.backend.file.application.service.FileCleanupService;
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.handover.domain.HandoverCard;
 import com.pabom.backend.handover.domain.HandoverStatus;
 import com.pabom.backend.handover.infrastructure.HandoverCardRepository;
@@ -58,6 +60,10 @@ public class HandoverLifecycle {
     @Scheduled(fixedDelayString = "${app.handover.cleanup-interval-ms:60000}",
             initialDelayString = "${app.handover.cleanup-interval-ms:60000}")
     public void expireDue() {
+        OperationalEvents.runScheduled(Operation.HANDOVER_EXPIRATION, this::expireDueCards);
+    }
+
+    private void expireDueCards() {
         var ids = cards.findExpired(clock.instant(), PageRequest.of(0, 50));
         for (Long id : ids) {
             transactions.executeWithoutResult(transaction -> cards.lockById(id).ifPresent(card -> {

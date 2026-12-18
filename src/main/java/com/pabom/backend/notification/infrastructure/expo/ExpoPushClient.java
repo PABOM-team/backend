@@ -1,5 +1,8 @@
 package com.pabom.backend.notification.infrastructure.expo;
 
+import com.pabom.backend.global.monitoring.OperationalEvents;
+import com.pabom.backend.global.monitoring.OperationalEvents.Area;
+import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import com.pabom.backend.notification.application.port.PushSenderPort;
 import com.pabom.backend.notification.infrastructure.expo.ExpoPushDtos.ApiError;
 import com.pabom.backend.notification.infrastructure.expo.ExpoPushDtos.Message;
@@ -20,6 +23,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 /** Expo Push Service 클라이언트. 429·5xx·네트워크 오류는 지수 백오프로 재시도한다. */
@@ -60,12 +64,16 @@ public class ExpoPushClient implements PushSenderPort {
     public Map<String, Receipt> getReceipts(List<String> ticketIds) {
         Map<String, Receipt> receipts = new HashMap<>();
         for (List<String> chunk : chunks(ticketIds, MAX_RECEIPT_IDS_PER_REQUEST)) {
-            Optional<ReceiptsResponse> response = executeWithRetry("getReceipts", () ->
+            Optional<ReceiptsResponse> response = executeWithRetry(Operation.EXPO_RECEIPTS, "getReceipts", () ->
                     restTemplate.postForObject(url(RECEIPTS_PATH),
                             new HttpEntity<>(new ReceiptsRequest(chunk), headers()),
                             ReceiptsResponse.class));
             response.ifPresent(body -> {
                 logApiErrors("getReceipts", body.errors());
+                if (hasApiErrors(body.errors()) || body.data() == null || body.data().values().stream()
+                        .anyMatch(receipt -> receipt.details() != null && providerError(receipt.details().error()))) {
+                    OperationalEvents.dependencyFailed(Area.EXPO, Operation.EXPO_RECEIPTS, null);
+                }
                 if (body.data() != null) {
                     body.data().forEach((id, receipt) -> receipts.put(id, new Receipt(
                             "ok".equals(receipt.status()),
@@ -82,7 +90,7 @@ public class ExpoPushClient implements PushSenderPort {
                 .map(message -> new Message(message.to(), message.title(), message.body(),
                         message.data(), "default", message.channelId(), "high"))
                 .toList();
-        Optional<SendResponse> response = executeWithRetry("send", () ->
+        Optional<SendResponse> response = executeWithRetry(Operation.EXPO_SEND, "send", () ->
                 restTemplate.postForObject(url(SEND_PATH), new HttpEntity<>(body, headers()),
                         SendResponse.class));
         if (response.isEmpty()) {
@@ -90,9 +98,14 @@ public class ExpoPushClient implements PushSenderPort {
         }
         logApiErrors("send", response.get().errors());
         List<Ticket> data = response.get().data();
-        if (data == null || data.size() != chunk.size()) {
+        boolean invalidTicketCount = data == null || data.size() != chunk.size();
+        if (invalidTicketCount) {
             log.warn("Unexpected Expo push ticket count. expected={} actual={}",
                     chunk.size(), data == null ? 0 : data.size());
+        }
+        if (invalidTicketCount || hasApiErrors(response.get().errors()) || data.stream().anyMatch(ticket ->
+                ticket == null || (ticket.details() != null && providerError(ticket.details().error())))) {
+            OperationalEvents.dependencyFailed(Area.EXPO, Operation.EXPO_SEND, null);
         }
         List<SendTicket> tickets = new ArrayList<>(chunk.size());
         for (int index = 0; index < chunk.size(); index++) {
@@ -109,20 +122,30 @@ public class ExpoPushClient implements PushSenderPort {
         return tickets;
     }
 
-    private <T> Optional<T> executeWithRetry(String operation, Supplier<T> request) {
+    private <T> Optional<T> executeWithRetry(Operation eventOperation, String operation, Supplier<T> request) {
         Duration backoff = properties.initialBackoff();
+        RuntimeException lastFailure = null;
         for (int attempt = 1; attempt <= properties.maxAttempts(); attempt++) {
             try {
-                return Optional.ofNullable(request.get());
+                T response = request.get();
+                if (response == null) {
+                    OperationalEvents.dependencyFailed(Area.EXPO, eventOperation, null);
+                }
+                return Optional.ofNullable(response);
             } catch (HttpStatusCodeException exception) {
+                lastFailure = exception;
                 int status = exception.getStatusCode().value();
                 boolean retryable = status == 429 || exception.getStatusCode().is5xxServerError();
                 log.warn("Expo push {} failed. status={} attempt={}", operation, status, attempt);
                 if (!retryable) {
+                    OperationalEvents.dependencyFailed(Area.EXPO, eventOperation, exception);
                     return Optional.empty();
                 }
             } catch (ResourceAccessException exception) {
-                log.warn("Expo push {} I/O failure. attempt={}", operation, attempt, exception);
+                lastFailure = exception;
+                log.warn("Expo push {} I/O failure. attempt={}", operation, attempt);
+            } catch (RestClientException exception) {
+                throw new InvalidResponseException(exception);
             }
             if (attempt < properties.maxAttempts()) {
                 try {
@@ -134,7 +157,8 @@ public class ExpoPushClient implements PushSenderPort {
                 backoff = backoff.multipliedBy(2);
             }
         }
-        log.error("Expo push {} gave up after {} attempts.", operation, properties.maxAttempts());
+        OperationalEvents.retriesExhausted(Area.EXPO, eventOperation, lastFailure);
+        log.error("Expo push {} gave up after {} attempts.", operation, properties.maxAttempts(), lastFailure);
         return Optional.empty();
     }
 
@@ -158,6 +182,14 @@ public class ExpoPushClient implements PushSenderPort {
         }
     }
 
+    private static boolean hasApiErrors(List<ApiError> errors) {
+        return errors != null && !errors.isEmpty();
+    }
+
+    private static boolean providerError(String code) {
+        return "InvalidCredentials".equals(code) || "MismatchSenderId".equals(code);
+    }
+
     private List<SendTicket> failAll(int size, String message) {
         List<SendTicket> tickets = new ArrayList<>(size);
         for (int index = 0; index < size; index++) {
@@ -177,5 +209,12 @@ public class ExpoPushClient implements PushSenderPort {
     @FunctionalInterface
     public interface Sleeper {
         void sleep(Duration duration) throws InterruptedException;
+    }
+
+    public static class InvalidResponseException extends RestClientException {
+
+        InvalidResponseException(RestClientException cause) {
+            super("Expo push response could not be read", cause);
+        }
     }
 }
