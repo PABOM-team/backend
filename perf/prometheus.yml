@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 1s
+  scrape_timeout: 900ms
+
+scrape_configs:
+  - job_name: pabom-perf
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:19080"]
