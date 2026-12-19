@@ -47,7 +47,10 @@ def summarize_requests(requests, missed=0):
     sent = len(requests)
     failures = sum(r["status"] != 200 for r in requests)
     invalid = sum(r["status"] == 200 and not r["valid"] for r in requests)
-    return {"requests": sent, "missed": missed, "http_failures": failures,
+    delays = [r["start_delay_ms"] for r in requests if r.get("start_delay_ms") is not None]
+    return {"planned": sent + missed if missed is not None else None, "requests": sent, "missed": missed,
+            "late_starts": sum(delay > 0 for delay in delays) if len(delays) == sent else None,
+            "max_start_delay_ms": max(delays, default=None), "http_failures": failures,
             "failure_pct": 100 * failures / sent if sent else None,
             "invalid_200": invalid, "valid": sent - failures - invalid,
             **stats([r["duration_ms"] for r in requests if r["status"] == 200])}
@@ -165,6 +168,8 @@ def gather(run, plan):
                                       sum(s["kind"] == "missed" and s["phase"] == "warmup" for s in samples)),
             csv=[s for s in samples if s["kind"] == "csv"],
             csv_missed=[s for s in samples if s["kind"] == "csv_missed"],
+            vu_assignments=[s for s in samples if s["kind"] == "vu"],
+            access_checks=[s for s in samples if s["kind"] == "access"],
             resources=resources(attempt, result),
         )
         blocks.append(result)
@@ -224,20 +229,24 @@ def resource_lines(blocks):
                   "획득 수", "획득 평균 ms", "반환 수", "사용 평균 ms", "사용 합계 ms", "GC 수", "GC Pause ms"], rows)
 
 
-def markdown(plan, blocks, data, csv_requests):
+def markdown(plan, blocks, data, csv_requests, failed):
     valid_hashes = sorted({r["sha256"] for r in csv_requests if r["valid"]})
     overall = [b["resources"]["hikari_pending"]["max"] for b in blocks
                if b["resources"]["hikari_pending"]["max"] is not None]
     lines = ["# 운영 CSV 내보내기와 일반 사용자 API", "",
              f"{'스모크 검증' if plan['smoke'] else '비교 실험'} · 완료 {len(blocks)}/{len(plan['blocks'])}블록. "
-             f"{plan['vus']} VU는 가상 동시 부하 조건이다.", "",
-             "## 일반 사용자 API", "",
+             f"{plan['vus']} VU는 가상 동시 부하 조건이다.", ""]
+    if failed:
+        lines += ["## 실패한 시도", ""]
+        lines += table(["시도 경로", "오류"], [[row["raw_attempt"], row["error"]] for row in failed])
+    lines += ["## 일반 사용자 API", "",
              "단위는 ms 및 %. 지연 통계는 HTTP 200 표본 기준이며 정합성 오류와 HTTP 실패를 별도 집계한다.", ""]
-    headings = ["조건", "구간", "API", "요청", "지연 n", "누락 슬롯", "평균", "중앙값", "p95", "p99",
-                "최대", "HTTP 실패율 %", "정합성 오류(200)"]
+    headings = ["조건", "구간", "API", "예정", "전송", "미전송", "늦은 시작", "HTTP 실패", "지연 n",
+                "평균", "중앙값", "p95", "p99", "최대", "HTTP 실패율 %", "정합성 오류(200)"]
     lines += table(headings, [[arm, phase, api, *[r[key] for key in (
-        "requests", "latency_n", "missed", "avg_ms", "median_ms", "p95_ms", "p99_ms", "max_ms", "failure_pct",
-        "invalid_200")]] for (scope, _, arm, phase, api), r in data.items() if scope == "pooled"])
+        "planned", "requests", "missed", "late_starts", "http_failures", "latency_n", "avg_ms", "median_ms",
+        "p95_ms", "p99_ms", "max_ms", "failure_pct", "invalid_200")]]
+        for (scope, _, arm, phase, api), r in data.items() if scope == "pooled"])
     pairs = {(b["round"], b["arm"]): b for b in blocks}
     pair_rows = []
     for number in sorted({b["round"] for b in blocks}):
@@ -250,11 +259,14 @@ def markdown(plan, blocks, data, csv_requests):
             pair_rows.append([number, phase, a["requests"], b["requests"], a["avg_ms"], b["avg_ms"], delta])
     lines += ["## 라운드별 짝 비교", ""]
     lines += table(["라운드", "구간", "기준 n", "CSV n", "기준 평균 ms", "CSV 평균 ms", "차이 ms"], pair_rows)
-    lines += ["### 블록별 전체 지연", ""]
-    lines += table(["블록", "요청", "평균 ms", "p95 ms", "p99 ms", "HTTP 실패율 %", "워밍업 요청", "워밍업 실패"],
-                   [[b["id"], *[data["block", b["id"], b["arm"], "all", "all"][key]
-                                for key in ("requests", "avg_ms", "p95_ms", "p99_ms", "failure_pct")],
-                     b["warmup"]["requests"], b["warmup"]["http_failures"] + b["warmup"]["invalid_200"]] for b in blocks])
+    lines += ["### 블록별 요청과 지연", ""]
+    lines += table(["블록", "구간", "예정", "전송", "미전송", "HTTP 실패", "늦은 시작", "최대 시작 지연 ms",
+                    "평균 ms", "p95 ms", "p99 ms", "정합성 오류(200)"],
+                   [[b["id"], phase, *[summary[key] for key in (
+                       "planned", "requests", "missed", "http_failures", "late_starts", "max_start_delay_ms",
+                       "avg_ms", "p95_ms", "p99_ms", "invalid_200")]]
+                    for b in blocks for phase, summary in (
+                        ("워밍업", b["warmup"]), ("측정", data["block", b["id"], b["arm"], "all", "all"]))])
     variance = []
     for arm in ("baseline", "export"):
         for phase in ("all", "overlap"):
@@ -263,9 +275,11 @@ def markdown(plan, blocks, data, csv_requests):
             variance.append([arm, phase, len(means), min(means, default=None), max(means, default=None),
                              statistics.stdev(means) if len(means) > 1 else None])
     lines += table(["조건", "구간", "블록 수", "최소 평균 ms", "최대 평균 ms", "평균의 표준편차 ms"], variance)
+    csv_summary = summarize_requests(csv_requests, sum(len(b["csv_missed"]) for b in blocks))
     lines += ["## 운영자 CSV", "",
-              f"요청 {len(csv_requests)}건 · 누락 슬롯 {sum(len(b['csv_missed']) for b in blocks)}개 · "
-              f"HTTP 실패율 {cell(summarize_requests(csv_requests)['failure_pct'])}% · "
+              f"예정 {csv_summary['planned']}건 · 전송 {csv_summary['requests']}건 · "
+              f"미전송 {csv_summary['missed']}건 · 늦은 시작 {cell(csv_summary['late_starts'])}건 · "
+              f"HTTP 실패 {csv_summary['http_failures']}건 · "
               f"정합성 통과 {sum(r['valid'] for r in csv_requests)}건 · 검증 통과 SHA-256 종류 {len(valid_hashes)}개.", ""]
     if len(valid_hashes) > 1:
         lines += ["검증을 통과한 CSV 사이에서 SHA-256 불일치가 관측됐다.", ""]
@@ -307,6 +321,7 @@ def markdown(plan, blocks, data, csv_requests):
               "- GC와 Hikari 누적값의 차이는 측정 구간 안 첫·마지막 scrape를 기준으로 한다. "
               "카운터 양끝 관측이 없으면 값은 비워 둔다. Hikari 연결 획득·사용 시간은 풀 전체 값이다.",
               "- 사용자 지연은 k6 HTTP 전송·대기·수신 시간이다. 중첩 판정의 시작·종료에는 클라이언트 연결 대기도 포함될 수 있다.",
+              "- 늦은 시작은 예정 시각을 1ms 이상 넘겨 전송한 요청이다. 미전송은 만료된 슬롯이며 HTTP 실패율의 분모에서 빠진다.",
               "- 표의 대시는 누락 또는 산출 기준 미충족이다. 측정은 합성 조회 데이터와 로컬 호스트에서 수행하며 "
               "클라이언트와 서버가 CPU를 공유한다. 세 라운드의 방향과 편차는 조건부 판단의 근거다.",
               "- 전체 구조의 유지 여부는 실제 비교 결과와 서비스 지연 기준을 함께 검토한다. "
@@ -316,6 +331,8 @@ def markdown(plan, blocks, data, csv_requests):
 
 def report(run, plan):
     blocks = gather(run, plan)
+    failed = [{**json.loads(path.read_text()), "raw_attempt": str(path.parent.relative_to(run))}
+              for path in sorted(run.glob("blocks/*/attempt-*/failure.json"))]
     data, rows = summarize(plan, blocks)
     csv_requests = [{**r, "block": b["id"]} for b in blocks for r in b["csv"]]
     version = 1
@@ -328,7 +345,7 @@ def report(run, plan):
         b["users"] = windows["all"]
         b["window_slots"] = {key: [[r["vu"], r["slot"]] for r in values]
                              for key, values in windows.items() if key != "all"}
-    measurement = {"plan": plan, "completed_blocks": blocks, "user_summaries": rows,
+    measurement = {"plan": plan, "completed_blocks": blocks, "failed_attempts": failed, "user_summaries": rows,
                    "csv_summary": summarize_requests(csv_requests, sum(len(b["csv_missed"]) for b in blocks)),
                    "csv_ttfb": stats([r["ttfb_ms"] for r in csv_requests if r["status"] == 200]),
                    "csv_distinct_valid_hashes": sorted({r["sha256"] for r in csv_requests if r["valid"]})}
@@ -337,5 +354,5 @@ def report(run, plan):
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    (target / "summary.md").write_text(markdown(plan, blocks, data, csv_requests))
+    (target / "summary.md").write_text(markdown(plan, blocks, data, csv_requests, failed))
     print(f"Report: {target}", flush=True)

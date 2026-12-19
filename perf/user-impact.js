@@ -27,11 +27,11 @@ function log(sample) {
     console.log(JSON.stringify(sample));
 }
 
-function get(path, token, name) {
+function get(path, token, name, expectedStatus = 200) {
     return http.get(base + path, {
         headers: token ? { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'identity' } : {},
         timeout: '10s', redirects: 0, tags: { name },
-        responseCallback: http.expectedStatuses(200),
+        responseCallback: http.expectedStatuses(expectedStatus),
     });
 }
 
@@ -64,17 +64,17 @@ function validateUser(response, api, user, pet, path) {
     }
 }
 
-function userRequest(api, index, slot, phase, offset) {
+function userRequest(api, index, slot, phase, offset, plannedStart, start = Date.now()) {
     const user = users[index];
     const pet = user.pets[slot % user.pets.length];
     const paths = { pets: '/api/v1/pets', pet: `/api/v1/pets/${pet}`,
         records: '/api/v1/records?size=20', today: '/api/v1/today' };
     const path = paths[api];
-    const start = Date.now();
     const response = get(path, tokens.users[index], api);
     const end = Date.now();
     const valid = validateUser(response, api, user, pet, path);
     log({ kind: 'user', phase, api, vu: index, slot, planned_offset_ms: offset, start_ms: start,
+        start_delay_ms: plannedStart == null ? null : start - plannedStart,
         end_ms: end, duration_ms: response.timings.duration, status: response.status, valid,
         error_code: response.error_code || null });
     return valid;
@@ -87,9 +87,9 @@ export function setup() {
         }
     }
     const access = {
-        anonymous_csv: get(exportPath, '', 'preflight_csv').status,
-        user_csv: get(exportPath, tokens.users[0], 'preflight_csv').status,
-        foreign_pet: get(`/api/v1/pets/${users[1].pets[0]}`, tokens.users[0], 'preflight_pet').status,
+        anonymous_csv: get(exportPath, '', 'preflight_csv', 401).status,
+        user_csv: get(exportPath, tokens.users[0], 'preflight_csv', 403).status,
+        foreign_pet: get(`/api/v1/pets/${users[1].pets[0]}`, tokens.users[0], 'preflight_pet', 404).status,
     };
     log({ kind: 'access', ...access });
     if (access.anonymous_csv !== 401 || access.user_csv !== 403 || access.foreign_pet !== 404) {
@@ -109,8 +109,9 @@ function waitUntil(target) {
 }
 
 export function userTraffic(schedule) {
-    const index = (exec.vu.idInTest - 1) % plan.vus;
-    log({ kind: 'vu', index });
+    // Each user runs exactly one iteration in this local scenario.
+    const index = exec.scenario.iterationInTest;
+    log({ kind: 'vu', scenario: exec.scenario.name, vu_id: exec.vu.idInTest, index });
     const stagger = Math.floor(index * plan.user_interval_ms / plan.vus);
     for (const [phase, start, seconds] of [
         ['warmup', schedule.warmup_start_ms, plan.warmup_s],
@@ -119,12 +120,15 @@ export function userTraffic(schedule) {
         const end = start + seconds * 1000;
         for (let slot = 0, offset = stagger; offset < seconds * 1000; slot++, offset += plan.user_interval_ms) {
             const api = mix[(slot + index) % mix.length];
-            waitUntil(start + offset);
-            if (Date.now() >= Math.min(end, start + offset + plan.user_interval_ms)) {
-                log({ kind: 'missed', phase, api, vu: index, slot, planned_offset_ms: offset });
+            const plannedStart = start + offset;
+            waitUntil(plannedStart);
+            const requestStart = Date.now();
+            if (requestStart >= Math.min(end, plannedStart + plan.user_interval_ms)) {
+                log({ kind: 'missed', phase, api, vu: index, slot, planned_offset_ms: offset,
+                    observed_ms: requestStart });
                 continue;
             }
-            userRequest(api, index, slot, phase, offset);
+            userRequest(api, index, slot, phase, offset, plannedStart, requestStart);
         }
     }
 }
@@ -153,9 +157,11 @@ function validateCsv(response, body) {
 }
 
 export function csvTraffic(schedule) {
+    log({ kind: 'vu', scenario: exec.scenario.name, vu_id: exec.vu.idInTest, index: null });
     let previousStart = -Infinity;
     for (const [index, offset] of plan.csv_offsets_ms.entries()) {
-        waitUntil(Math.max(schedule.measurement_start_ms + offset, previousStart + plan.csv_min_start_gap_ms));
+        const plannedStart = schedule.measurement_start_ms + offset;
+        waitUntil(Math.max(plannedStart, previousStart + plan.csv_min_start_gap_ms));
         const start = Date.now();
         if (start >= schedule.measurement_end_ms) {
             log({ kind: 'csv_missed', index, planned_offset_ms: offset });
@@ -166,6 +172,7 @@ export function csvTraffic(schedule) {
         previousStart = start;
         const body = response.body || '';
         log({ kind: 'csv', index, planned_offset_ms: offset, start_ms: start, end_ms: end,
+            start_delay_ms: start - plannedStart,
             duration_ms: response.timings.duration, ttfb_ms: response.timings.waiting,
             status: response.status, error_code: response.error_code || null,
             valid: validateCsv(response, body), sha256: response.status === 200 ? sha256(body, 'hex') : null });

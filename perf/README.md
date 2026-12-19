@@ -220,7 +220,7 @@ Heap과 프로세스 CPU는 요청 수명에 포함된 **1초 Prometheus 관측�
 
 전용 SQL은 로컬 `pabom_perf` 세션 확인과 fixture 잠금 아래 별도의 GENERAL/USER 계정 10개, 활성 개체 50마리, 일일 체중 루틴 50개, 과거 완료 기록 1,200건을 최초 한 번만 만든다. 계정별 개체 5마리와 체중 기록 120건을 사용한다. 사진이 없는 합성 데이터다. 동일한 fixture를 이후 실행에 재사용한다. 기존 Events와 Events 계정의 행은 조회만 한다. 각 실행의 fixture 지문과 JAR를 함께 보관한다.
 
-k6는 기존 perf ACCESS 토큰 발급 헬퍼와 Bearer 인증을 쓴다. 매 블록 시작 전에 네 API의 정상 응답, 미인증 CSV 401, 일반 사용자 CSV 403, 타인 개체 404를 확인한다. 측정 중에는 응답 본문, 소유 개체와 기록 정렬 순서, 페이지 커서 및 오늘 할 일의 루틴을 검사한다. 관리자 CSV는 파일 메타데이터, UTF-8 BOM, 헤더, 전체 행 수, UID·시간 정렬 및 응답 바이트 SHA-256을 기록한다.
+k6는 기존 perf ACCESS 토큰 발급 헬퍼와 Bearer 인증을 쓴다. 매 블록 시작 전에 네 API의 정상 응답, 미인증 CSV 401, 일반 사용자 CSV 403, 타인 개체 404를 확인한다. 권한 확인의 기대 상태는 k6 HTTP 실패율에서 제외한다. 사용자 계정은 사용자 시나리오의 iteration 인덱스로 배정하고 시나리오 이름, 전역 VU ID, 계정 인덱스를 기록한다. 측정 중에는 계정별 슬롯과 API 순서, 응답 본문, 소유 개체와 기록 정렬 순서, 페이지 커서 및 오늘 할 일의 루틴을 검사한다. 관리자 CSV는 파일 메타데이터, UTF-8 BOM, 헤더, 전체 행 수, UID·시간 정렬 및 응답 바이트 SHA-256을 기록한다.
 
 ### 실행 계획
 
@@ -244,10 +244,11 @@ python3 perf/user-impact.py --resume build/perf/runs/impact-<시각>-<고유값>
 python3 perf/user-impact.py --summarize build/perf/runs/impact-<시각>-<고유값>
 ```
 
-위의 `<시각>-<고유값>` 부분은 실행 시 출력된 실제 디렉터리 이름으로 교체한다. `Ctrl+C` 또는 SIGTERM으로 중단하면 k6와 해당 블록 JVM을 종료하고 로그를 남긴다. 동일 경로를 재개하면 완료한 블록을 건너뛰고 중단한 블록은 새 시도 디렉터리에서 다시 시작한다. 스크립트·JAR·데이터 지문이 최초 실행과 일치해야 한다. `--summarize`는 완료 블록에서 다시 집계하며 JVM을 시작하지 않는다. 스모크는 1 VU로 양쪽을 각 1블록 실행하고 블록당 4초 워밍업·10초 측정과 실험군 A 단건 요청을 수행한다.
+위의 `<시각>-<고유값>` 부분은 실행 시 출력된 실제 디렉터리 이름으로 교체한다. `Ctrl+C` 또는 SIGTERM으로 중단하면 k6와 해당 블록 JVM을 종료하고 로그를 남긴다. 동일 경로를 재개하면 완료한 블록을 건너뛰고 중단한 블록은 새 시도 디렉터리에서 다시 시작한다. 스크립트·JAR·데이터 지문이 최초 실행과 일치해야 한다. `--summarize`는 완료 블록에서 다시 집계하며 JVM을 시작하지 않는다. 스모크는 사용자 10 VU로 양쪽을 각 1블록 실행한다. 블록당 4초 워밍업·10초 측정을 수행하고 실험군에는 관리자 CSV VU 1개를 추가해 A 방식 다운로드 1회를 검증한다.
 
 - 전체 실험의 스케줄은 15분이며 JVM 6회 기동과 종료, 빌드, 준비 및 저장을 포함해 **약 16~18분**을 예상한다.
 - `build/perf/runs/impact-*/blocks/*/attempt-*/`의 원본 로그에서 사용자·CSV 요청 시작·종료 시각과 검증 상태, 1초 Prometheus 원시 표본과 MySQL Docker stats를 확인할 수 있다.
+- 구조 검증 실패 시 `failure.json`에 사유를 기록하며 Prometheus와 MySQL 관측을 보존한다. 예정·전송·미전송·HTTP 실패·늦은 시작은 각각 집계한다. 늦은 시작은 예정 시각을 1ms 이상 넘긴 전송이다. 만료된 사용자 슬롯은 미전송으로 기록하며, 스모크에서 이 슬롯은 계정·API 순서 검증에 포함한다.
 - `build/perf/runs/impact-*/reports/report-NNN/`에 `measurements.json`, `summary.csv`, `summary.md`가 생성된다. 스모크 경로의 접두사는 `impact-smoke-`다.
 - Grafana의 HTTP 경로 선택기에서 사용자 API는 `/api/v1/pets`, `/api/v1/pets/{petId}`, `/api/v1/records`, `/api/v1/today`를, CSV는 `/api/v1/admin/exports/{type}`을 선택한다. Grafana 지연은 서버 측 처리 시간이며 다운로드와 TTFB의 클라이언트 지표는 결과 파일에 기록된다. 같은 대시보드에서 Hikari Active/Idle/Pending·획득/사용, Heap, CPU 및 GC를 확인한다. [Grafana PABOM CSV 성능 실험](http://127.0.0.1:13000/d/pabom-csv-perf)
 - Prometheus 게이지는 전체 측정 구간에 관측된 값이다. 누락 시 비워 두며 CSV 단건의 순간 최대나 스크레이프 사이의 대기는 판별할 수 없다. Hikari 타이머는 일반 사용자·운영자 요청을 모두 포함한 풀 단위 집계다. 실패율·정합성·슬롯 누락과 라운드별 편차를 확인한 후 비교를 해석한다.

@@ -34,7 +34,8 @@ ANSI_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 def create_plan(smoke):
     arms = ("baseline", "export") if smoke else ("baseline", "export", "export", "baseline", "baseline", "export")
-    vus, warmup, measurement = (1, 4, 10) if smoke else (10, 30, 120)
+    vus = 10
+    warmup, measurement = (4, 10) if smoke else (30, 120)
     offsets = [4000] if smoke else [20000, 45000, 70000, 95000]
     return {
         "experiment": "user-impact-v1", "smoke": smoke, "strategy": "A", "events": 62000,
@@ -114,9 +115,7 @@ def fixture(run):
             "to": (baseline.END - baseline.timedelta(days=1)).date().isoformat()}
 
 
-def prometheus(schedule):
-    start = schedule["measurement_start_ms"]
-    end = schedule["measurement_end_ms"]
+def prometheus(start, end):
     names = "|".join(METRICS)
     selector = f'{{job="pabom-perf",__name__=~"{names}"}}[{end - start + 1}ms]'
     query = urlencode({"query": selector, "time": end / 1000})
@@ -160,45 +159,69 @@ def run_k6(attempt, plan, block, data):
     env = {"PATH": os.environ["PATH"], "K6_NO_USAGE_REPORT": "true",
            "PERF_IMPACT_MANIFEST": str(manifest_path), "PERF_IMPACT_TOKENS": json.dumps(tokens)}
     raw = attempt / "k6-console.log"
+    with (attempt / "k6.log").open("x") as log:
+        process = subprocess.Popen(
+            ["k6", "run", "--log-format=raw", "--console-output", str(raw), "perf/user-impact.js"],
+            cwd=common.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            return process.wait(timeout=plan["warmup_s"] + plan["measurement_s"] + 75)
+        finally:
+            common.stop_process(process, timeout=5)
+
+
+def collect_samples(attempt):
+    raw = attempt / "k6-console.log"
     samples = []
-    try:
-        with (attempt / "k6.log").open("x") as log:
-            process = subprocess.Popen(
-                ["k6", "run", "--log-format=raw", "--console-output", str(raw), "perf/user-impact.js"],
-                cwd=common.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-            )
-            try:
-                exit_code = process.wait(timeout=plan["warmup_s"] + plan["measurement_s"] + 75)
-            finally:
-                common.stop_process(process, timeout=5)
-    finally:
-        with (attempt / "samples.jsonl").open("x") as stream:
-            if raw.exists():
-                for line in raw.read_text().splitlines():
-                    try:
-                        sample = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    samples.append(sample)
-                    stream.write(line + "\n")
-    schedules = [s for s in samples if s["kind"] == "schedule"]
-    vus = sorted(s["index"] for s in samples if s["kind"] == "vu")
-    if exit_code or len(schedules) != 1 or vus != list(range(plan["vus"])):
-        raise RuntimeError(f"k6 did not complete the scheduled scenarios. See {attempt}")
+    with (attempt / "samples.jsonl").open("x") as stream:
+        if raw.exists():
+            for line in raw.read_text().splitlines():
+                try:
+                    sample = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                samples.append(sample)
+                stream.write(line + "\n")
+    return samples
+
+
+def validate_k6(plan, block, samples, schedule, exit_code):
+    if exit_code:
+        raise RuntimeError(f"k6 exited with status {exit_code}")
+    if schedule is None:
+        raise RuntimeError("Invalid k6 schedule record")
+    bindings = [s for s in samples if s["kind"] == "vu"]
+    users = sorted(s["index"] for s in bindings if s["scenario"] == "users")
+    if users != list(range(plan["vus"])):
+        raise RuntimeError(f"Invalid user account assignments: {users}")
+    exporters = [s["index"] for s in bindings if s["scenario"] == "export"]
+    expected_exporters = [None] if block["arm"] == "export" else []
+    if (exporters != expected_exporters or len(bindings) != len(users) + len(exporters)
+            or len({s["vu_id"] for s in bindings}) != len(bindings)):
+        raise RuntimeError("Invalid k6 scenario or VU assignments")
+
+    interval = plan["user_interval_ms"]
+    cycle = plan["api_cycle"]
     for phase, duration in (("warmup", plan["warmup_s"]), ("measurement", plan["measurement_s"])):
-        slots = [(s["vu"], s["slot"]) for s in samples
-                 if s["kind"] in ("user", "missed") and s["phase"] == phase]
-        expected = {(vu, slot) for vu in range(plan["vus"]) for slot in range(duration)}
-        if len(slots) != len(expected) or set(slots) != expected:
-            raise RuntimeError(f"Incomplete {phase} user request slots. See {attempt}")
-    indexes = [s["index"] for s in samples if s["kind"] in ("csv", "csv_missed")]
-    expected = list(range(len(plan["csv_offsets_ms"]))) if block["arm"] == "export" else []
-    if indexes != expected:
-        raise RuntimeError(f"Incomplete CSV request slots. See {attempt}")
-    if plan["smoke"] and any(s["kind"] in ("missed", "csv_missed") or
+        slots = {index: [] for index in users}
+        for s in samples:
+            if s["kind"] in ("user", "missed") and s["phase"] == phase:
+                slots.setdefault(s["vu"], []).append((s["slot"], s["api"], s["planned_offset_ms"]))
+        if set(slots) != set(users):
+            raise RuntimeError(f"Unexpected account in {phase} user request slots")
+        for index, actual in slots.items():
+            stagger = index * interval // plan["vus"]
+            expected = [(slot, cycle[(slot + index) % len(cycle)], offset)
+                        for slot, offset in enumerate(range(stagger, duration * 1000, interval))]
+            if actual != expected:
+                raise RuntimeError(f"Invalid {phase} user request slots or API order for account {index}")
+    csv_slots = [(s["index"], s["planned_offset_ms"]) for s in samples if s["kind"] in ("csv", "csv_missed")]
+    expected_csv = list(enumerate(plan["csv_offsets_ms"])) if block["arm"] == "export" else []
+    if csv_slots != expected_csv:
+        raise RuntimeError("Invalid CSV request slots")
+    if plan["smoke"] and any(s["kind"] == "csv_missed" or
                              (s["kind"] in ("user", "csv") and not s["valid"]) for s in samples):
-        raise RuntimeError(f"Smoke request failed or missed its slot. See {attempt}")
-    return schedules[0]
+        raise RuntimeError("Smoke response validation failed or a required CSV request was not sent")
 
 
 def run_block(run, plan, block, data):
@@ -209,14 +232,32 @@ def run_block(run, plan, block, data):
         common.wait_for_app(app, attempt / "jvm.log", "A", 500)
         stats, reader = collect_mysql_stats(attempt)
         try:
-            schedule = run_k6(attempt, plan, block, data)
-            # Capture the final eligible scrape and Docker stats update before terminating the JVM.
-            time.sleep(2)
-            observations = prometheus(schedule)
-            common.write_json(attempt / "prometheus.json", observations)
+            started = time.time_ns() // 1_000_000
+            try:
+                exit_code = run_k6(attempt, plan, block, data)
+            finally:
+                ended = time.time_ns() // 1_000_000
+                samples = collect_samples(attempt)
+                schedules = [s for s in samples if s["kind"] == "schedule"]
+                schedule = schedules[0] if len(schedules) == 1 else None
+                # Failed runs without a schedule still retain the observed k6 time window.
+                if schedule and schedule["measurement_start_ms"] < ended:
+                    start = schedule["measurement_start_ms"]
+                    end = min(schedule["measurement_end_ms"], ended)
+                    window = "measurement"
+                else:
+                    start, end, window = started, ended, "k6"
+                # Capture the final eligible scrape before terminating the JVM.
+                time.sleep(2)
+                observations = prometheus(start, end)
+                common.write_json(attempt / "prometheus.json", {"window": window, **observations})
+            validate_k6(plan, block, samples, schedule, exit_code)
         finally:
             common.stop_process(stats, timeout=5)
             reader.join(timeout=5)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        common.write_json(attempt / "failure.json", {**block, "attempt": attempt.name, "error": str(error)})
+        raise RuntimeError(f"{error}. See {attempt}") from error
     finally:
         common.stop_process(app, timeout=35)
     common.write_json(attempt / "result.json", {**block, "attempt": attempt.name, **schedule})
