@@ -205,7 +205,7 @@
     },
     {
       "id": 7,
-      "title": "HikariCP 평균 연결 사용 시간",
+      "title": "HikariCP 평균 연결 획득 및 사용 시간",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -226,7 +226,12 @@
         {
           "refId": "A",
           "expr": "sum(rate(hikaricp_connections_usage_seconds_sum{job=\"pabom-perf\"}[$__rate_interval])) / sum(rate(hikaricp_connections_usage_seconds_count{job=\"pabom-perf\"}[$__rate_interval]))",
-          "legendFormat": "평균"
+          "legendFormat": "사용"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(hikaricp_connections_acquire_seconds_sum{job=\"pabom-perf\"}[30s])) / sum(rate(hikaricp_connections_acquire_seconds_count{job=\"pabom-perf\"}[30s]))",
+          "legendFormat": "획득"
         }
       ]
     },
