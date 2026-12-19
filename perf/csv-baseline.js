@@ -1,4 +1,5 @@
 import { check } from 'k6';
+import { sha256 } from 'k6/crypto';
 import http from 'k6/http';
 import { Trend } from 'k6/metrics';
 
@@ -74,5 +75,8 @@ export default function () {
             [`${test.name}: ${test.uids.length} rows sorted by time and event ID`]: () =>
                 validateRows(lines, test.uids),
         });
+        if (__ENV.PERF_CSV_DIGEST === 'true' && response.status === 200) {
+            console.log(`CSV_SHA256 ${test.name} ${sha256(body, 'hex')}`);
+        }
     }
 }

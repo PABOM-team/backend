@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 
+strategy=${1:-A}
+size=${2:-500}
+case "$strategy" in
+    A|B|C|D) ;;
+    *) echo '사용법: ./perf/run-app.sh [A|B|C|D] [크기]' >&2; exit 2 ;;
+esac
+
 cd "$(dirname "$0")/.."
 java_home=$(/usr/libexec/java_home -F -v 21)
 
@@ -16,4 +23,5 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin \
     /usr/bin/sandbox-exec -f perf/jvm.sb \
     "$java_home/bin/java" -Xmx512m -Duser.timezone=Asia/Seoul \
     -jar build/libs/app.jar --spring.config.location=classpath:/ \
-    --spring.profiles.active=perf
+    --spring.profiles.active=perf --app.perf.csv.strategy="$strategy" --app.perf.csv.size="$size" \
+    --app.perf.csv.diagnostics="${PERF_CSV_DIAGNOSTICS:-false}"

@@ -23,7 +23,10 @@ import com.pabom.backend.event.export.presentation.CsvWriter;
 import com.pabom.backend.event.infrastructure.persistence.LoginEventJpaRepository;
 import com.pabom.backend.user.domain.aggregate.User;
 import com.pabom.backend.user.infrastructure.persistence.UserJpaRepository;
+import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -395,6 +398,7 @@ class ExportApiIntegrationTest {
 
     @Test
     void returnsJsonWithoutPartialCsvWhenQueryFailsAfterWritingManyRows() throws Exception {
+        List<Path> previousExports = temporaryExports();
         Instant at = Instant.parse(START);
         Event row = new Event(UUID.randomUUID().toString(), "page_viewed", "CLIENT", null, null,
                 null, null, "{}", at, at, null, null, null, false);
@@ -413,6 +417,13 @@ class ExportApiIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("INTERNAL_SERVER_ERROR"))
                 .andReturn().getResponse();
         assertThat(response.getContentAsString()).doesNotContain("page_viewed", ExportService.EVENTS_HEADER);
+        assertThat(temporaryExports()).isSubsetOf(previousExports);
+    }
+
+    private static List<Path> temporaryExports() throws IOException {
+        try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return files.filter(path -> path.getFileName().toString().startsWith("pabom-export-")).toList();
+        }
     }
 
     @Test

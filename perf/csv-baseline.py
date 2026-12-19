@@ -25,7 +25,8 @@ COMPOSE = [
     "--env-file", "/dev/null", "-f", "docker-compose.perf.yml", "--profile", "perf",
 ]
 SEED = 20261219
-SIZES = ("10", "50", "100", "filters")
+SIZES = ("10", "50", "100", "filters", "checks")
+EDGE_COUNTS = (0, 499, 500, 501, 1000)
 KST = timezone(timedelta(hours=9))
 START = datetime(2026, 9, 1, tzinfo=KST)
 END = START + timedelta(days=62)
@@ -132,7 +133,7 @@ def fixture(size):
     today = ("EV-08", "today_viewed")
     task = ("EV-10", "task_completed")
     record = ("EV-12", "record_created_manual")
-    if size == "filters":
+    if size in {"filters", "checks"}:
         users = [
             User("general", "GENERAL", "PERF_FILTER_A"),
             User("eval", "EVAL", "PERF_FILTER_A"),
@@ -143,6 +144,11 @@ def fixture(size):
         ]
         rows = [(user, START) for user in [*users, None]]
         rows += [(users[0], START - timedelta(microseconds=1)), (users[0], END)]
+        if size == "checks":
+            for count in EDGE_COUNTS:
+                edge = User(f"edge-{count}", "TEAM", f"PERF_EDGE_{count}")
+                users.append(edge)
+                rows.extend([(edge, START + timedelta(microseconds=123456))] * count)
         events = [make_event(i, user, occurred, today, rng) for i, (user, occurred) in enumerate(rows, 1)]
     else:
         users = [
@@ -206,6 +212,32 @@ def export_query():
     return EXPORT_QUERY.format(start=literal(START), end=literal(END))
 
 
+def explain(strategy, size):
+    query = export_query()
+    order = " ORDER BY e.occurred_at, e.id"
+    statements = [query + order]
+    if strategy in {"C", "D"}:
+        total = int(mysql("SELECT COUNT(*) FROM (" + query + ") AS export_rows;"))
+        offset = max(0, (total - 1) // size * size)
+        if strategy == "C":
+            statements = [query + order + f" LIMIT {size} OFFSET {start}" for start in sorted({0, offset})]
+        else:
+            keyset = query.replace("u.test_cohort", "u.test_cohort, e.id AS event_id")
+            statements = [keyset + order + f" LIMIT {size}"]
+            if offset:
+                boundary = ("SELECT e.occurred_at, e.id " + query[query.index("FROM events"):]
+                            + order + f" LIMIT 1 OFFSET {offset - 1};")
+                timestamp, event_id = mysql(boundary).strip().split("\t")
+                time_key = literal(datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc))
+                statements.append(keyset + f" AND (e.occurred_at > {time_key} OR "
+                                  f"(e.occurred_at = {time_key} AND e.id > {int(event_id)}))"
+                                  + order + f" LIMIT {size}")
+    print(mysql("SHOW INDEX FROM events; SHOW INDEX FROM users;", headings=True))
+    for statement in statements:
+        print(f"Strategy {strategy}\n{statement.strip()};")
+        print(mysql("EXPLAIN ANALYZE " + statement + ";", headings=True))
+
+
 def expected_rows(events, include_excluded=False, cohort=None, account=None):
     rows = []
     for event in events:
@@ -252,6 +284,8 @@ def capture_timers():
         "http_server_requests_seconds_sum": 0.0,
         "hikaricp_connections_usage_seconds_count": 0.0,
         "hikaricp_connections_usage_seconds_sum": 0.0,
+        "jvm_gc_pause_seconds_count": 0.0,
+        "jvm_gc_pause_seconds_sum": 0.0,
     }
     for line in lines:
         name, _, values = line.partition("{")
@@ -266,7 +300,7 @@ def capture_timers():
     return timers
 
 
-def verify(size, users, events):
+def verify(size, users, events, digest):
     ids = dict(
         row.split("\t") for row in mysql(f"""
             SELECT provider_id, id FROM users
@@ -274,7 +308,7 @@ def verify(size, users, events):
         """).splitlines()
     )
     cases = [{"name": "default", "query": "", "uids": expected_rows(events)}]
-    filter_mode = size == "filters"
+    filter_mode = size in {"filters", "checks"}
     if filter_mode:
         cases.extend([
             {"name": "includeExcluded", "query": "&includeExcluded=true",
@@ -284,12 +318,18 @@ def verify(size, users, events):
             {"name": "combined", "query": "&includeExcluded=true&cohort=PERF_FILTER_A&accountType=TEAM",
              "uids": expected_rows(events, include_excluded=True, cohort="PERF_FILTER_A", account="TEAM")},
         ])
+    if size == "checks":
+        for count in EDGE_COUNTS:
+            cohort = f"PERF_EDGE_{count}"
+            cases.append({"name": f"boundary_{count}", "query": f"&includeExcluded=true&cohort={cohort}",
+                          "uids": expected_rows(events, include_excluded=True, cohort=cohort)})
     fixture_user = next(user for user in users if user.role == "USER")
     env = {
         "PATH": os.defpath + ":/opt/homebrew/bin:/usr/local/bin",
         "K6_NO_USAGE_REPORT": "true",
         "PERF_ADMIN_TOKEN": local_access_token(ids[USER_PREFIX + "admin"]),
         "PERF_USER_TOKEN": local_access_token(ids[USER_PREFIX + fixture_user.key]),
+        "PERF_CSV_DIGEST": "true" if digest else "false",
     }
     with tempfile.TemporaryDirectory(prefix="pabom-perf-csv-") as directory:
         path = Path(directory) / "manifest.json"
@@ -312,10 +352,14 @@ def verify(size, users, events):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("seed", "verify"):
-        commands.add_parser(name).add_argument("size", choices=SIZES)
+    commands.add_parser("seed").add_argument("size", choices=SIZES)
+    verification = commands.add_parser("verify")
+    verification.add_argument("size", choices=SIZES)
+    verification.add_argument("--digest", action="store_true", help="Print CSV hashes for byte comparison")
     commands.add_parser("reset")
-    commands.add_parser("plan")
+    plan = commands.add_parser("plan")
+    plan.add_argument("--strategy", choices=("A", "B", "C", "D"), default="A")
+    plan.add_argument("--size", type=int, default=500)
     args = parser.parse_args()
 
     if args.command == "reset":
@@ -324,13 +368,14 @@ def main():
         print("pabom_perf CSV fixture cleared.")
         return
     if args.command == "plan":
-        print(mysql("SHOW INDEX FROM events; SHOW INDEX FROM users;\n"
-                    "EXPLAIN ANALYZE " + export_query() + " ORDER BY e.occurred_at, e.id;", headings=True))
+        if args.size <= 0:
+            parser.error("--size must be positive")
+        explain(args.strategy, args.size)
         return
 
     users, events = fixture(args.size)
     if args.command == "verify":
-        verify(args.size, users, events)
+        verify(args.size, users, events, args.digest)
         return
     expected = len(expected_rows(events))
     seed(users, events, expected)

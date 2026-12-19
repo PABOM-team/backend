@@ -2,6 +2,7 @@ package com.pabom.backend.event.export.infrastructure;
 
 import com.pabom.backend.event.export.application.ExportQuery;
 import java.math.BigDecimal;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
@@ -23,24 +25,36 @@ import org.springframework.stereotype.Repository;
 public class ExportRepository {
 
     private final JdbcTemplate jdbc;
+    private final ObjectProvider<PerfEventReader> perfReaderProvider;
 
     public void events(ExportQuery query, Consumer<Event> consume) {
         Filters filters = accountFilters(query, true);
         boolean mysql = isMysql();
+        var perfReader = perfReaderProvider.getIfAvailable();
+        String extraColumn = perfReader != null && perfReader.usesKeyset() ? ", e.id AS event_id" : "";
         String sql = """
                 SELECT e.event_uid, e.event_name, e.source, e.device_id, e.session_id, e.screen_id,
                        e.props_json, e.occurred_at, e.received_at, e.platform, e.clock_skew,
-                       u.id AS export_user_id, u.account_type, u.test_cohort
+                       u.id AS export_user_id, u.account_type, u.test_cohort%s
                 FROM events e LEFT JOIN users u ON u.id = e.user_id AND u.status <> 'WITHDRAWN'
                 WHERE e.occurred_at >= ? AND e.occurred_at < ?
-                """ + filters.sql() + " ORDER BY e.occurred_at, e.id";
-        stream(sql, filters.parameters(), mysql, row -> consume.accept(new Event(
+                """.formatted(extraColumn) + filters.sql();
+        if (perfReader != null && perfReader.readEvents(sql, filters.parameters(), mysql,
+                row -> mapEvent(row, mysql), consume)) {
+            return;
+        }
+        stream(sql + " ORDER BY e.occurred_at, e.id", filters.parameters(), mysql,
+                row -> consume.accept(mapEvent(row, mysql)));
+    }
+
+    private Event mapEvent(ResultSet row, boolean mysql) throws SQLException {
+        return new Event(
                 row.getString("event_uid"), row.getString("event_name"), row.getString("source"),
                 row.getObject("export_user_id", Long.class), row.getString("device_id"),
                 row.getString("session_id"), row.getString("screen_id"), row.getString("props_json"),
                 instant(row, "occurred_at", mysql), instant(row, "received_at", mysql),
                 row.getString("account_type"), row.getString("test_cohort"), row.getString("platform"),
-                row.getBoolean("clock_skew"))));
+                row.getBoolean("clock_skew"));
     }
 
     public void metrics(ExportQuery query, Consumer<MetricEvent> consume) {
@@ -116,20 +130,24 @@ public class ExportRepository {
             var statement = connection.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
             // Connector/J의 행 스트리밍을 활성화하여 전체 CSV 결과를 JDBC 버퍼에 쌓지 않는다.
             statement.setFetchSize(mysql ? Integer.MIN_VALUE : 128);
-            for (int i = 0; i < parameters.size(); i++) {
-                Object value = parameters.get(i);
-                if (value instanceof Instant time) {
-                    if (mysql) {
-                        statement.setTimestamp(i + 1, Timestamp.from(time), utcCalendar());
-                    } else {
-                        statement.setObject(i + 1, time, Types.TIMESTAMP_WITH_TIMEZONE);
-                    }
-                } else {
-                    statement.setObject(i + 1, value);
-                }
-            }
+            bind(statement, parameters, mysql);
             return statement;
         }, handle);
+    }
+
+    static void bind(PreparedStatement statement, List<Object> parameters, boolean mysql) throws SQLException {
+        for (int i = 0; i < parameters.size(); i++) {
+            Object value = parameters.get(i);
+            if (value instanceof Instant time) {
+                if (mysql) {
+                    statement.setTimestamp(i + 1, Timestamp.from(time), utcCalendar());
+                } else {
+                    statement.setObject(i + 1, time, Types.TIMESTAMP_WITH_TIMEZONE);
+                }
+            } else {
+                statement.setObject(i + 1, value);
+            }
+        }
     }
 
     private Filters accountFilters(ExportQuery query, boolean allowAnonymous) {
@@ -161,7 +179,7 @@ public class ExportRepository {
         return value == null ? null : value.toInstant();
     }
 
-    private Calendar utcCalendar() {
+    private static Calendar utcCalendar() {
         return Calendar.getInstance(TimeZone.getTimeZone("UTC"));
     }
 
