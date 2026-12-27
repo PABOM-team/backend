@@ -8,6 +8,7 @@ import com.pabom.backend.global.response.ApiResponseBody.ErrorBody;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -123,6 +124,18 @@ public class GlobalExceptionHandler {
         BaseErrorCode errorCode = AuthErrorCode.VALIDATION_FAILED;
         ErrorBody error = new ErrorBody(errorCode.getCode(), errorCode.getMessage(), null);
         return ResponseEntity.status(errorCode.getStatus())
+                .body(ApiResponseBody.fail(error, request));
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponseBody<Void>> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException exception,
+            HttpServletRequest request
+    ) {
+        BaseErrorCode errorCode = GlobalErrorCode.METHOD_NOT_ALLOWED;
+        ErrorBody error = new ErrorBody(errorCode.getCode(), errorCode.getMessage(), null);
+        return ResponseEntity.status(errorCode.getStatus())
+                .headers(exception.getHeaders())
                 .body(ApiResponseBody.fail(error, request));
     }
 

@@ -17,6 +17,11 @@ public enum GlobalErrorCode implements BaseErrorCode {
             "RESOURCE_NOT_FOUND",
             "요청한 리소스를 찾을 수 없습니다."
     ),
+    METHOD_NOT_ALLOWED(
+            HttpStatus.METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "지원하지 않는 HTTP 메서드입니다."
+    ),
     INTERNAL_SERVER_ERROR(
             HttpStatus.INTERNAL_SERVER_ERROR,
             "INTERNAL_SERVER_ERROR",

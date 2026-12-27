@@ -26,6 +26,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
@@ -36,6 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.handler;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -71,6 +74,24 @@ class GlobalExceptionHandlerTest {
     void detachLogAppender() {
         logger.detachAppender(logs);
         logs.stop();
+    }
+
+    @Test
+    void returnsMethodNotAllowedWithAllowHeaderWithoutLogging() throws Exception {
+        var result = mvc.perform(post("/api/v1/health"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(header().string("Allow", "GET"))
+                .andExpect(jsonPath("$.resultType").value("FAIL"))
+                .andExpect(jsonPath("$.success").value(nullValue()))
+                .andExpect(jsonPath("$.error.code").value("METHOD_NOT_ALLOWED"))
+                .andExpect(jsonPath("$.error.message").value("지원하지 않는 HTTP 메서드입니다."))
+                .andExpect(jsonPath("$.error.details").value(nullValue()))
+                .andExpect(jsonPath("$.meta.path").value("/api/v1/health"))
+                .andExpect(jsonPath("$.meta.timestamp").isString())
+                .andReturn();
+
+        assertThat(result.getResolvedException()).isInstanceOf(HttpRequestMethodNotSupportedException.class);
+        assertThat(logs.list).isEmpty();
     }
 
     @ParameterizedTest
