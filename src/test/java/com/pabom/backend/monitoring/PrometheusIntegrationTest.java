@@ -18,6 +18,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Set;
 import org.apache.coyote.AbstractProtocol;
 import org.junit.jupiter.api.Test;
@@ -89,6 +90,22 @@ class PrometheusIntegrationTest {
                 .isEqualTo("health,info,prometheus");
         environment.setProperty("MANAGEMENT_SERVER_PORT", "19080");
         assertThat(environment.getProperty("management.server.port", Integer.class)).isEqualTo(19080);
+    }
+
+    @Test
+    void rejectsUnsupportedGetRequestsOnApiConnectorWithMappedMethods() throws Exception {
+        Map<String, String> methods = Map.of(
+                "/api/v1/auth/refresh", "POST",
+                "/api/v1/auth/google/token", "POST",
+                "/api/v1/push-tokens", "PUT",
+                "/api/v1/events", "POST"
+        );
+        for (var entry : methods.entrySet()) {
+            var response = get(apiPort, entry.getKey());
+            assertApiError(response, 405, "METHOD_NOT_ALLOWED");
+            assertThat(response.headers().firstValue("Allow")).contains(entry.getValue());
+        }
+        assertHealth(get(apiPort, HEALTH));
     }
 
     @Test
