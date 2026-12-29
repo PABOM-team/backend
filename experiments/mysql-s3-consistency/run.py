@@ -38,12 +38,14 @@ class Worker:
         self.process = None
         self.samples = []
         self.calls = []
+        self.options = []
+        self.after_final = False
 
     def start(self):
         classpath = '.classpath' if self.mode == 'D' else '.legacy/.classpath'
         cp = '.classes'+os.pathsep+Path(classpath).read_text()
         args = ['java', '-Xmx512m', '-XX:ActiveProcessorCount=2', '-Djava.awt.headless=true',
-                '-Dlab.mode='+self.mode, '-Dlab.mysql='+str(self.db),
+                *self.options, '-Dlab.mode='+self.mode, '-Dlab.mysql='+str(self.db),
                 '-Dlab.proxy='+str(self.relay.server_port), '-cp', cp, 'lab.Lab']
         self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, env={'PATH': os.environ['PATH'], 'AWS_EC2_METADATA_DISABLED':'true'})
@@ -115,6 +117,10 @@ class Worker:
         other = call('owner')
         keep = call('upload', owner=other)
         call('attach', id=keep, owner=other)
+        if sid == 'S18':
+            source = call('upload',owner=owner)
+            copy = call('share',id=source,owner=owner,receiver=other)
+            call('release',id=source)
         if sid in ('S11','S17'):
             # Exercise a second LIST page with legitimate temporary files.
             for _ in range(2):
@@ -128,12 +134,13 @@ class Worker:
         sampler = threading.Thread(target=self.sample, args=(done,), daemon=True)
         sampler.start()
         start = time.monotonic()
-        fault = sid in ('S01','S02','S03','S04','S05','S06','S07','S12','S13','S14','S15','S16','S17')
+        fault = sid in ('S01','S02','S03','S04','S05','S06','S07','S12','S13','S14','S15','S16','S17','S18')
         target = None
         expected_live = len(before['files'])
         retry_calls = 0
         observed = None
         recovery_ms = None
+        late = None
         try:
             if sid in ('S01','S02'):
                 call('fail', enabled=str(sid=='S02').lower())
@@ -161,8 +168,8 @@ class Worker:
                 relay.fault = 'pass'
                 if not any(e.get('status')==200 and e['action']=='lost' for e in relay.events):
                     raise RuntimeError('PUT was not confirmed upstream')
-            elif sid in ('S15','S16'):
-                if sid == 'S16':
+            elif sid in ('S15','S16','S18'):
+                if sid in ('S16','S18'):
                     relay.release.clear()
                     relay.fault = 'late'
                 else:
@@ -239,7 +246,7 @@ class Worker:
             if self.mode == 'D':
                 if sid == 'S12' and len(initial['jobs']) != concurrency:
                     raise RuntimeError('missing failed upload reservations')
-                if sid in ('S01','S02','S03','S06','S13','S15','S16','S17') and len(initial['jobs']) != 1:
+                if sid in ('S01','S02','S03','S06','S13','S15','S16','S17','S18') and len(initial['jobs']) != 1:
                     raise RuntimeError('missing durable recovery record')
                 if sid == 'S01' and not initial['jobs'][0]['recheck']:
                     raise RuntimeError('immediate compensation missing')
@@ -247,7 +254,7 @@ class Worker:
                     raise RuntimeError('PUT before reserved halt')
                 if sid == 'S14' and (initial['jobs'] or len(initial['files']) != expected_live):
                     raise RuntimeError('committed file missing')
-                if sid in ('S15','S16','S17') and len(initial['files']) != expected_live:
+                if sid in ('S15','S16','S17','S18') and len(initial['files']) != expected_live:
                     raise RuntimeError('failed upload visible')
             if sid in ('S04','S05','S07'):
                 row = next(f for f in initial['files'] if f['id']==target)
@@ -294,9 +301,37 @@ class Worker:
                         raise RuntimeError('late PUT still outstanding')
                 if call('snapshot')['jobs']:
                     call('advance', seconds=601)
+                if sid == 'S18':
+                    call('recover')
+                    retry_calls += 1
+                    after_second = call('snapshot')
+                    if orphans(after_second) or sum(e['method']=='DELETE' and e.get('status')==204 for e in relay.events)!=2:
+                        raise RuntimeError('two completed deletes required')
+                    if self.after_final:
+                        call('advance', seconds=3601)
+                        call('recover')
+                        retry_calls += 1
+                        if call('snapshot')['jobs']:
+                            raise RuntimeError('tracking has not expired')
+                    relay.release.set()
+                    deadline = time.monotonic()+8
+                    while time.monotonic()<deadline:
+                        late = call('snapshot')
+                        if len(orphans(late))==1 and all(e.get('status')==200 for e in relay.events if e['action']=='late'):
+                            break
+                        time.sleep(.05)
+                    else:
+                        raise RuntimeError('late PUT not observed')
+                    if not any(f['id']==copy and f['obj'] in late['objects'] for f in late['files']):
+                        raise RuntimeError('shared reference missing')
+                    call('advance', seconds=3601)
             if fault or sid=='S11':
                 retry_calls += 1
                 call('recover')
+            if self.mode == 'D' and initial['jobs'] and sid!='S18':
+                call('advance', seconds=3601)
+                call('recover')
+                retry_calls += 1
             if sid=='S11' and self.mode=='C':
                 call('recover')
                 retry_calls += 1
@@ -328,6 +363,7 @@ class Worker:
             failed_jobs = sum(q['status']!=200 for q in self.calls if q['route']=='upload')
             failed_jobs += int(sid in ('S04','S05','S07'))
             return dict(mode=self.mode, scenario=sid, passed=recovered, fault=fault,
+                        late_put=late, after_second=after_second if sid=='S18' else None,
                         in_flight=active if sid=='S11' else None,
                         upload_successes=sum(q['status']==200 for q in self.calls if q['route']=='upload'),
                         sdk_repeated_puts=len(puts)-len(set(puts)),failed_requests=sum(q['status']!=200 for q in self.calls),
@@ -357,19 +393,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('suite', choices=['all','baseline','comparison','load','production'])
     parser.add_argument('--smoke',action='store_true')
-    parser.add_argument('--scenario',choices=[f'S{i:02}' for i in range(1,18)]+['LOAD'])
+    parser.add_argument('--after-final',action='store_true',help='S18 negative control after all tracking expires')
+    parser.add_argument('--scenario',choices=[f'S{i:02}' for i in range(1,19)]+['LOAD'])
     parser.add_argument('--repeat',type=int)
     parser.add_argument('--concurrency',type=int,default=8)
     parser.add_argument('--mysql',type=int,required=True)
     parser.add_argument('--s3',type=int,required=True)
     args=parser.parse_args()
+    if args.after_final and (args.scenario!='S18' or args.suite!='production'):
+        parser.error('--after-final requires production --scenario S18')
     repeats=args.repeat if args.repeat is not None else (1 if args.smoke else 3)
     if not 1<=repeats<=100 or not 1<=args.concurrency<=32:
         parser.error('repeat 1..100, concurrency 1..32')
     modes={'baseline':'A','comparison':'BC','all':'ABCD','load':'ABCD','production':'D'}[args.suite]
-    scenarios = [f'S{i:02}' for i in range(1,18)]+['LOAD']
+    scenarios = [f'S{i:02}' for i in range(1,19)]+['LOAD']
     if 'D' not in modes and args.scenario in scenarios[12:-1]:
-        parser.error('S13–S17 require D')
+        parser.error('S13–S18 require D')
     if args.suite=='load':
         scenarios=['LOAD','S12']
     if args.smoke:
@@ -385,15 +424,15 @@ def main():
                                   for p in sorted((ROOT.parent.parent/'src/main').rglob('*')) if p.is_file()},
               baseline_git='99b8e386fe5e35746faf5ba06bb6146f60ddb970',
               production_dirty=bool(subprocess.check_output(['git','status','--porcelain','--','../../src'])),
-              modes=modes, scenarios=scenarios, repeat=repeats, concurrency=args.concurrency,
+              after_final=args.after_final, modes=modes, scenarios=scenarios, repeat=repeats, concurrency=args.concurrency,
               java=subprocess.check_output(['java','-version'],stderr=subprocess.STDOUT,text=True).splitlines()[0],
               platform=platform.platform(), cpu=os.cpu_count(), memory_bytes=subprocess.check_output(
                   ['sysctl','-n','hw.memsize'],text=True).strip() if platform.system()=='Darwin' else
                   int(Path('/proc/meminfo').read_text().split()[1])*1024,
               images=['mysql:8.4','localstack/localstack:4.6.0'] if args.s3 else ['local-mysql','http-fixture'],
-              policy=dict(pool=4,connection_wait_ms=2500,attempts=2,put_timeout_s=5,attempt_timeout_s=2,
+              policy=dict(pool=4,connection_wait_ms=2500,put_attempts=2,delete_attempts_abc=2,delete_attempts_d=4,put_timeout_s=5,attempt_timeout_s=2,
                           delete_timeout_s=15,delete_attempt_s=5,retry_delay_ms=100,grace_s=2,
-                          d_virtual_grace_s=120,d_virtual_recheck_s=600, response_delay_s=6,outage_status=503,outage_delay_s=1))
+                          d_virtual_grace_s=120,d_virtual_recheck_s=600,d_final_advance_s=3601, response_delay_s=6,outage_status=503,outage_delay_s=1))
     save(out/'metadata.json',meta)
     relay=proxy.start(args.s3)
     def deadline(*_):
@@ -404,6 +443,7 @@ def main():
         for mode in modes:
             with (out/'logs'/f'{mode}.log').open('w',buffering=1) as log:
                 worker=Worker(mode,args.mysql,relay,log)
+                worker.after_final=args.after_final
                 try:
                     worker.start()
                     if mode==modes[0]:
@@ -412,7 +452,7 @@ def main():
                     worker.call('upload',owner=owner)
                     meta['mysql']=worker.call('snapshot')['mysql']
                     for sid in scenarios:
-                        if mode != 'D' and sid in ('S13','S14','S15','S16','S17'):
+                        if mode != 'D' and sid in ('S13','S14','S15','S16','S17','S18'):
                             continue
                         for run in range(repeats):
                             name=f'{mode}-{sid}-{run+1}'

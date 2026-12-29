@@ -35,18 +35,27 @@ Spring MVC의 매핑 템플릿과 고정 fallback을 사용한다. 서로 다른
 
 `pabom_upload_pending`은 복구 배치 종료 시점의 전체 미완료 건수다. `pabom_upload_oldest_seconds`는 같은 스냅샷에서 가장 오래된 작업의 현재 경과 시간이다. 초기값은 0이며 기본 5분 간격으로 갱신한다. 조회 실패 시 마지막 값이 유지된다. 각 인스턴스가 같은 DB를 읽으므로 최댓값으로 집계한다.
 
-`pabom_upload_recovery_success_total`은 최종 작업 제거, `pabom_upload_recovery_failure_total`은 복구 시도 실패, `pabom_upload_recovery_retries_total`은 같은 단계의 재시도를 센다. 두 번째 확인 삭제는 별도 단계다. `pabom_upload_recovery_duration_seconds_count`와 `_sum`은 선점 시도부터 결과 처리까지 측정하며 예약 대기 시간은 제외한다. ID나 객체 키를 태그에 넣지 않는다. UPLOAD_RECOVERY는 기존 구조화 실패 필터에 포함한다.
+`pabom_upload_recovery_success_total`은 최종 작업 제거, `pabom_upload_recovery_failure_total`은 복구 시도 실패, `pabom_upload_recovery_retries_total`은 같은 단계의 재시도를 센다. 두 번째와 세 번째 확인 삭제는 각각 별도 단계다. `pabom_upload_recovery_duration_seconds_count`와 `_sum`은 선점 시도부터 결과 처리까지 측정하며 예약 대기 시간은 제외한다. ID나 객체 키를 태그에 넣지 않는다. UPLOAD_RECOVERY는 기존 구조화 실패 필터에 포함한다.
 
-알림 후보는 가장 오래된 작업 30분 초과가 5분 지속되는 경우와 10분 내 실패 3회 이상이다. 배치 지연, S3 장애, 권한 오류를 함께 확인한다. 환경별 기준은 실제 관측 후 조정한다.
+알림 후보는 가장 오래된 작업 90분 초과가 5분 지속되는 경우와 10분 내 실패 3회 이상이다. 기본 유예 2분, 재확인 10분, 마지막 확인 1시간과 배치 대기를 고려한 후보값이다. 배치 지연, S3 장애, 권한 오류를 함께 확인한다. 환경별 기준은 실제 관측 후 조정한다.
 
 ```promql
 max(pabom_upload_pending{job="pabom-backend",environment="prod"})
-max(pabom_upload_oldest_seconds{job="pabom-backend",environment="prod"}) > 1800
+max(pabom_upload_oldest_seconds{job="pabom-backend",environment="prod"}) > 5400
 sum(increase(pabom_upload_recovery_failure_total{job="pabom-backend",environment="prod"}[10m])) >= 3
 sum(rate(pabom_upload_recovery_duration_seconds_sum{job="pabom-backend",environment="prod"}[5m]))
 /
 sum(rate(pabom_upload_recovery_duration_seconds_count{job="pabom-backend",environment="prod"}[5m]))
 ```
+
+복구 배치가 길어지면 미완료 건수는 이전 스냅샷에 머문다. 첫 배치가 끝나기 전에는 0일 수 있다. 오래된 작업의 경과 시간은 마지막 스냅샷 기준으로 계속 증가한다. 복구 성공은 세 번째 삭제 뒤 작업 제거를 집계하므로 첫 삭제가 진행 중이어도 성공률은 낮게 보일 수 있다. 스케줄러 지연이 의심되면 아래 처리량과 Hikari 대기, FILE_CLEANUP·UPLOAD_RECOVERY 실패를 함께 확인한다.
+
+```promql
+sum(increase(pabom_upload_recovery_success_total{job="pabom-backend",environment="prod"}[30m]))
+sum(increase(pabom_upload_recovery_retries_total{job="pabom-backend",environment="prod"}[30m]))
+```
+
+정식 실험의 S12는 업로드 장애 아래 정상 조회를 비교했다. 추가 실험은 50건 복구 배치와 기존 파일 DELETE 재시도를 비교했다. 운영 규모의 장기 백로그는 미측정이다. 최종 삭제 뒤 도착한 PUT은 작업 행이 없어 이 지표로 감지할 수 없다. [정식 비교와 한계](../experiments/mysql-s3-consistency/FINDINGS.md)
 
 ## 구조화 이벤트
 

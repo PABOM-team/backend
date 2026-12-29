@@ -156,6 +156,14 @@ class FileCleanupIntegrationTest {
         recovery.processDueUploads();
         recovery.processDueUploads();
         verify(storage, times(2)).delete(key);
+        assertThat(metrics.get("pabom.upload.pending").gauge().value()).isEqualTo(1);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4319));
+        recovery.processDueUploads();
+        verify(storage, times(2)).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4320));
+        recovery.processDueUploads();
+        recovery.processDueUploads();
+        verify(storage, times(3)).delete(key);
         assertThat(metrics.get("pabom.upload.pending").gauge().value()).isZero();
     }
 
@@ -225,6 +233,30 @@ class FileCleanupIntegrationTest {
         when(clock.instant()).thenReturn(NOW.plusSeconds(1020));
         recovery.processDueUploads();
         verify(storage, times(3)).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4620));
+        recovery.processDueUploads();
+        verify(storage, times(4)).delete(key);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pending_uploads", Long.class)).isZero();
+    }
+
+    @Test
+    void retriesFinalCheckWithoutAllowingPublicationOrRestartingEarlierStages() {
+        String key = "files/late-put";
+        transactions.executeWithoutResult(status -> recovery.reserve(key));
+        recovery.compensate(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(600));
+        recovery.processDueUploads();
+        assertBusinessError(() -> transactions.executeWithoutResult(status -> recovery.finish(key)),
+                FileErrorCode.FILE_UPLOAD_FAILED);
+        doThrow(new IllegalStateException("final delete failed")).doNothing().when(storage).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4200));
+        recovery.processDueUploads();
+        recovery.processDueUploads();
+        verify(storage, times(3)).delete(key);
+        assertThat(jdbc.queryForObject("SELECT final_check FROM pending_uploads", Boolean.class)).isTrue();
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4500));
+        recovery.processDueUploads();
+        verify(storage, times(4)).delete(key);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pending_uploads", Long.class)).isZero();
     }
 

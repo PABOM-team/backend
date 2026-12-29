@@ -14,7 +14,7 @@ baseline=$(mktemp -d "$PWD/.baseline.XXXXXX")
 trap 'rm -rf "$baseline"' EXIT
 git -C ../.. archive 99b8e38 build.gradle settings.gradle src/main | tar -xf - -C "$baseline"
 ../../gradlew -p "$baseline" -I "$PWD/lab.gradle" -PlabDir="$PWD/.legacy" labClasspath --no-daemon
-javac -proc:none -parameters -cp "$(cat .classpath)" -d .classes Lab.java
+javac -proc:none -parameters -cp "$(cat .classpath)" -d .classes Lab.java Probe.java
 if [[ ! -f .state ]]; then
     python3 -c 'import uuid; print("pabomlab"+uuid.uuid4().hex)' > .state
 fi

@@ -24,6 +24,7 @@ public class UploadRecoveryService {
 
     private static final Duration GRACE = Duration.ofMinutes(2);
     private static final Duration RECHECK = Duration.ofMinutes(10);
+    private static final Duration FINAL_CHECK = Duration.ofHours(1);
     private final JdbcTemplate db;
     private final TransactionTemplate transactions;
     private final FileStoragePort storage;
@@ -77,9 +78,9 @@ public class UploadRecoveryService {
     @Transactional(propagation = Propagation.NEVER)
     public void processDueUploads() {
         var jobs = transactions.execute(status -> db.query("""
-                SELECT storage_key, attempts, recheck FROM pending_uploads
+                SELECT storage_key, attempts, recheck, final_check FROM pending_uploads
                 WHERE due_at <= ? ORDER BY due_at, storage_key LIMIT ?
-                """, (rs, row) -> new Job(rs.getString(1), rs.getInt(2), rs.getBoolean(3)),
+                """, (rs, row) -> new Job(rs.getString(1), rs.getInt(2), rs.getBoolean(3), rs.getBoolean(4)),
                 Timestamp.from(clock.instant()), batchSize));
         for (Job job : jobs) {
             recover(job);
@@ -93,7 +94,7 @@ public class UploadRecoveryService {
 
     @Transactional(propagation = Propagation.NEVER)
     public void compensate(String key) {
-        recover(new Job(key, 0, false));
+        recover(new Job(key, 0, false, false));
     }
 
     private void recover(Job job) {
@@ -123,9 +124,9 @@ public class UploadRecoveryService {
         // 시도 번호와 단계가 일치하는 작업자만 삭제할 수 있다. 커밋 후에 S3를 호출한다.
         int claimed = db.update("""
                 UPDATE pending_uploads SET attempts = ?, due_at = ?
-                WHERE storage_key = ? AND attempts = ? AND recheck = ?
+                WHERE storage_key = ? AND attempts = ? AND recheck = ? AND final_check = ?
                 """, job.attempts() + 1, Timestamp.from(clock.instant().plus(GRACE)),
-                job.key(), job.attempts(), job.recheck());
+                job.key(), job.attempts(), job.recheck(), job.finalCheck());
         if (claimed == 0) {
             return false;
         }
@@ -138,29 +139,31 @@ public class UploadRecoveryService {
     }
 
     private void complete(Job job) {
-        if (job.recheck()) {
+        if (job.finalCheck()) {
             if (db.update("""
-                    DELETE FROM pending_uploads WHERE storage_key = ? AND attempts = ? AND recheck = TRUE
+                    DELETE FROM pending_uploads WHERE storage_key = ? AND attempts = ? AND recheck = TRUE AND final_check = TRUE
                     """, job.key(), job.attempts() + 1) == 1) {
                 success.increment();
             }
             return;
         }
-        // SDK의 앞선 시도가 늦게 도착할 수 있으므로 즉시 보상한 키도 다시 삭제한다.
+        // 두 번째 삭제 후에도 늦은 PUT을 추적할 수 있도록 실패 키만 한 번 더 보관한다.
+        Duration delay = job.recheck() ? FINAL_CHECK : RECHECK;
         db.update("""
-                UPDATE pending_uploads SET recheck = TRUE, attempts = 0, due_at = ?
-                WHERE storage_key = ? AND attempts = ? AND recheck = FALSE
-                """, Timestamp.from(clock.instant().plus(RECHECK)), job.key(), job.attempts() + 1);
+                UPDATE pending_uploads SET recheck = TRUE, final_check = ?, attempts = 0, due_at = ?
+                WHERE storage_key = ? AND attempts = ? AND recheck = ? AND final_check = FALSE
+                """, job.recheck(), Timestamp.from(clock.instant().plus(delay)), job.key(),
+                job.attempts() + 1, job.recheck());
     }
 
     private void defer(Job job) {
         long delay = Math.min(3600000, retryDelay * (1L << Math.min(job.attempts(), 6)));
         db.update("""
                 UPDATE pending_uploads SET due_at = ?
-                WHERE storage_key = ? AND attempts = ? AND recheck = ?
-                """, Timestamp.from(clock.instant().plusMillis(delay)), job.key(), job.attempts() + 1, job.recheck());
+                WHERE storage_key = ? AND attempts = ? AND recheck = ? AND final_check = ?
+                """, Timestamp.from(clock.instant().plusMillis(delay)), job.key(), job.attempts() + 1, job.recheck(), job.finalCheck());
     }
 
     private record Backlog(long count, Instant oldest) {}
-    private record Job(String key, int attempts, boolean recheck) {}
+    private record Job(String key, int attempts, boolean recheck, boolean finalCheck) {}
 }

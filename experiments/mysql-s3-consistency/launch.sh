@@ -11,4 +11,8 @@ port() {
 }
 mysql=$(port mysql 3306)
 s3=$(port s3 4566)
+if [[ "${1:-}" == probes ]]; then
+    shift
+    exec python3 probes.py "$@" --mysql "$mysql" --s3 "$s3"
+fi
 exec python3 run.py "$@" --mysql "$mysql" --s3 "$s3"

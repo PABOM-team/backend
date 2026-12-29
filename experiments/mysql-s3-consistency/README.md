@@ -12,7 +12,7 @@ cd experiments/mysql-s3-consistency
 ./cleanup.sh
 ```
 
-각 실행 스크립트가 setup을 호출한다. Smoke는 S02·S03·S06·S11·S12를 한 번씩 실행한다. 전체는 A/B/C/D 공통 S01–S12와 LOAD, D 추가 S13–S17을 반복한다. 정식 명령은 171개 조합을 실행한다. D만 실행하려면 `./launch.sh production --repeat 1 --concurrency 8`을 사용한다. 단일 방식 또는 부하만 실행할 수 있다.
+각 실행 스크립트가 setup을 호출한다. Smoke는 S02·S03·S06·S11·S12를 한 번씩 실행한다. 전체는 A/B/C/D 공통 S01–S12와 LOAD, D 추가 S13–S18을 반복한다. 정식 명령은 174개 조합을 실행한다. D만 실행하려면 `./launch.sh production --repeat 1 --concurrency 8`을 사용한다. 단일 방식 또는 부하만 실행할 수 있다.
 
 ```bash
 ./run-baseline.sh --scenario S06
@@ -28,12 +28,12 @@ setup은 로컬 Unix 소켓, Java, Compose 설정과 서비스 health check를 �
 
 setup은 Git에서 99b8e38의 main 소스와 Gradle 설정을 임시 디렉터리에 추출해 A/B/C용 .legacy를 빌드한다. D는 현재 작업 트리의 .app을 사용한다. 같은 Lab.java를 컴파일하고 JVM마다 클래스패스와 DB 스키마를 분리한다. 기존 pabom_lab과 개선용 pabom_lab_d는 같은 전용 MySQL 컨테이너 안에 있다. 각 방식은 Flyway를 실행한다. Lab.java는 Spring Boot, Flyway, JPA, 실제 FileUploadService, FileCleanupService, FileCleanupScheduler, PhotoUsageService, SharedPhotoService, S3FileStorageAdapter를 선택적으로 로드한다. 실험 HTTP API는 인증·컨트롤러·multipart 비용을 제외한 서비스 호출을 측정한다. 실험 전용 데이터만 사용한다. 초기화는 전용 버킷의 전체 객체와 실험 DB의 사용자·파일·개체·공유·작업 데이터를 지운다.
 
-방식마다 1회 업로드로 예열하고 매 시나리오를 새 사용자 두 명과 첨부된 보호 사진 한 장으로 시작한다. 각 JVM은 2 CPU 기준, 최대 힙 512MiB, Hikari 4개, 연결 대기 2.5초, Tomcat 최대 48개 스레드다. 요청 제한 22초, JVM 시작 90초, 시나리오 제한 150초다. 실험 공통 SDK 설정은 최대 2회, PUT 전체 5초·시도 2초, 기존 DELETE 15초·시도 5초다. 스케줄러를 직접 호출하고 재시도 지연을 100ms로 줄인다. 운영 주기와 기본 SDK 제한은 FINDINGS.md에 기록했다.
+방식마다 1회 업로드로 예열하고 매 시나리오를 새 사용자 두 명과 첨부된 보호 사진 한 장으로 시작한다. 각 JVM은 2 CPU 기준, 최대 힙 512MiB, Hikari 4개, 연결 대기 2.5초, Tomcat 최대 48개 스레드다. 요청 제한 22초, JVM 시작 90초, 시나리오 제한 150초다. PUT은 최대 2회, 전체 5초·시도 2초다. DELETE는 전체 15초·시도 5초이며 A/B/C는 최대 2회, D는 최대 4회로 고정한다. 스케줄러를 직접 호출하고 재시도 지연을 100ms로 줄인다. 운영 주기와 기본 SDK 제한은 FINDINGS.md에 기록했다.
 
 ## 방식과 장애
 
 - D는 실제 FileUploadService와 FileCleanupScheduler.recoverUploads를 사용한다. 사전 기록된 키를 보상 삭제하고 실패 요청의 파일은 공개하지 않는다. 원본 저장이나 PUT 재생은 없다. 실험용 gate로 복구를 차단하지 않는다. D는 PUT 시 트랜잭션이 활성화돼 있으면 즉시 실패한다.
-- D에서만 실험 Clock을 앞으로 이동해 최초 120초 유예 및 600초 확인 삭제를 실행한다. 재시도 지연은 공통으로 100ms다. 복구 시간은 실제 실험 경과 시간이며 가상 대기와 운영 스케줄 주기를 제외한다. S11은 실제 2.2초 대기 후 PUT이 정지된 상태에서 복구를 호출한다. S17은 의도적으로 유예를 넘긴다.
+- D에서만 실험 Clock을 앞으로 이동해 최초 120초 유예, 600초 확인 삭제 및 3600초 최종 삭제를 실행한다. 재시도 지연은 공통으로 100ms다. 복구 시간은 실제 실험 경과 시간이며 가상 대기와 운영 스케줄 주기를 제외한다. S11은 실제 2.2초 대기 후 PUT이 정지된 상태에서 복구를 호출한다. S17은 의도적으로 유예를 넘긴다.
 
 
 - A는 원본 업로드·보상·정리 경로다.
@@ -57,10 +57,26 @@ setup은 Git에서 99b8e38의 main 소스와 Gradle 설정을 임시 디렉터�
 | S15 | 응답 유실 후 복구 DELETE를 실패시키고 재시작한다. 복구 두 건을 동시에 호출하고 다시 실행한다. |
 | S16 | 중계기에서 PUT 전달을 보류하고 첫 삭제 뒤 전달한다. 지연 객체를 확인하고 두 번째 삭제를 검증한다. |
 | S17 | PUT 후 일시 정지 중 유예를 넘겨 복구를 선점한다. 늦은 결과 반영은 실패하고 파일은 공개되지 않아야 한다. |
+| S18 | 두 번째 삭제 이후 지연 PUT을 전달한다. 세 번째 삭제와 공유 사진 보호를 확인한다. |
 
 S01·02·04·05·07은 실험 어댑터 예외, S03은 프로세스 종료, S06·12는 실제 HTTP 통신을 이용한다. S06은 LocalStack의 성공 응답을 지연시키므로 실제 AWS의 네트워크 단절이나 TLS 동작과 차이가 있다. IAM, 버전 관리, 삭제 마커, 수명 주기, 실제 요금과 AWS 지연 분포는 검증 범위 밖이다.
 
+## 추가 검증
+
+```bash
+./launch.sh production --scenario S18 --repeat 1
+./launch.sh production --scenario S18 --repeat 1 --after-final
+./launch.sh probes
+./launch.sh probes --only schedule
+```
+
+S18은 공유 사진의 원본 행을 먼저 제거하고 수신자 파일과 첨부 사진을 보호한다. 실패한 PUT을 두 번째 DELETE 완료 후 전달해 객체가 다시 생성됐는지 확인한다. 기준 커밋에서는 이 시점에 작업 행이 사라졌다. 현재는 세 번째 DELETE가 객체를 제거한다. `--after-final`은 작업 행 삭제까지 기다리는 음성 대조군으로 고아 1건과 FAIL이 예상된다. 정식 반복에 포함하지 않는다.
+
+`probes`는 독립 결과 디렉터리에 query-2.json, schedule-2.json, retry-2.json, retry-4.json 및 probe.log를 기록한다. `--only query`, `--only schedule`, `--only retry`로 선택할 수 있다. 실험용 MySQL과 LocalStack을 사용하며 기존 시나리오처럼 전용 데이터를 초기화한다. 시나리오 집계기는 probes에 적용하지 않는다.
+
 ## 결과 읽기
+
+정식 3회 결과는 `results/20261229-144830-0f28b1b9/`에 있다. [FINDINGS.md](FINDINGS.md)는 1회 비교와 정식 결과를 구분한다. [IMPLEMENTATION.md](IMPLEMENTATION.md)는 운영 적용과 후속 검토를 기록한다. S16의 지연 PUT은 두 DELETE 사이에만 전달한다. 이전 171건은 공통 SDK 최대 2회였으며 이후 D의 DELETE는 4회로 분리했다.
 
 `results/<run-id>/metadata.json`은 실행 조건, `baseline/` 및 `candidates/`의 JSON은 원본 스냅샷과 요청·메트릭·S3 호출, `logs/`는 JVM 로그다. comparison.csv와 summary.md는 집계다. 메트릭 샘플은 원본 JSON의 samples에 포함한다. 식별자는 메트릭 라벨에 넣지 않는다.
 

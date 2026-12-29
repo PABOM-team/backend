@@ -48,7 +48,7 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
         "com.pabom.backend.record.infrastructure.persistence"})
 @Import({FilePersistenceAdapter.class, UserPersistenceAdapter.class, FileUploadService.class,
         PhotoUsageService.class, SharedPhotoService.class, FileCleanupService.class, FileCleanupScheduler.class,
-        Lab.Api.class, Lab.Production.class})
+        Lab.Api.class, Lab.Production.class, Probe.class})
 public class Lab {
     static final String BUCKET = "pabom-lab";
     static final String MODE = System.getProperty("lab.mode");
@@ -70,6 +70,7 @@ public class Lab {
                 "--spring.datasource.hikari.maximum-pool-size=4", "--spring.datasource.hikari.connection-timeout=2500",
                 "--spring.jpa.open-in-view=false","--spring.jpa.hibernate.ddl-auto=validate",
                 "--server.tomcat.mbeanregistry.enabled=true","--springdoc.api-docs.enabled=false",
+                "--app.files.cleanup-interval-ms="+(Boolean.getBoolean("lab.scheduling") ? 1000 : 300000),
                 "--app.files.cleanup-retry-delay-ms=100","--spring.main.banner-mode=off");
         System.out.println("LAB_PORT " + context.getEnvironment().getProperty("local.server.port"));
     }
@@ -93,8 +94,17 @@ public class Lab {
     }
 
     @Bean S3Client client() {
+        return clientWithAttempts(Integer.getInteger("lab.attempts", MODE.equals("D") ? 4 : 2));
+    }
+
+    @Bean(defaultCandidate=false)
+    S3Client uploadS3Client() {
+        return clientWithAttempts(2);
+    }
+
+    S3Client clientWithAttempts(int attempts) {
         return S3Client.builder().endpointOverride(ENDPOINT).credentialsProvider(KEYS).region(Region.US_EAST_1)
-                .forcePathStyle(true).overrideConfiguration(c -> c.retryStrategy(b -> b.maxAttempts(2))
+                .forcePathStyle(true).overrideConfiguration(c -> c.retryStrategy(b -> b.maxAttempts(attempts))
                         .apiCallTimeout(Duration.ofSeconds(5)).apiCallAttemptTimeout(Duration.ofSeconds(2))).build();
     }
 
@@ -103,8 +113,13 @@ public class Lab {
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build();
     }
 
-    @Bean FileStoragePort storage(S3Client client, S3Presigner signer) {
-        var adapter = new S3FileStorageAdapter(client, signer, new S3Properties("us-east-1", BUCKET, 600));
+    @Bean S3Properties properties() {
+        return new S3Properties("us-east-1", BUCKET, 600);
+    }
+
+    @Bean FileStoragePort storage(org.springframework.beans.factory.config.AutowireCapableBeanFactory factory,
+            MeterRegistry metrics) {
+        var adapter = factory.createBean(S3FileStorageAdapter.class);
         return new FileStoragePort() {
             public void upload(String key, String type, byte[] content) {
                 if (MODE.equals("D") && TransactionSynchronizationManager.isActualTransactionActive())
@@ -128,6 +143,15 @@ public class Lab {
             }
             public void delete(String key) {
                 if (failDelete) throw new IllegalStateException("injected delete failure");
+                if (TransactionSynchronizationManager.isSynchronizationActive()
+                        && TransactionSynchronizationManager.isActualTransactionActive()) {
+                    long started = System.nanoTime();
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        public void afterCompletion(int status) {
+                            metrics.timer("lab.delete.lock").record(System.nanoTime()-started, TimeUnit.NANOSECONDS);
+                        }
+                    });
+                }
                 adapter.delete(key);
                 if ("dbfail".equals(fault.get())) throw new IllegalStateException("injected DB rollback");
             }
@@ -351,7 +375,7 @@ public class Lab {
         Map<String,Object> snapshot() {
             return Map.of("objects",objects(),"files",db.queryForList("select id,coalesce(physical_storage_key,storage_key) as obj,status,cleanup_retry_at from files"),
                     "jobs",db.queryForList(MODE.equals("D")
-                            ? "select storage_key as k, 'PENDING' as state, attempts, recheck from pending_uploads"
+                            ? "select storage_key as k, 'PENDING' as state, attempts, recheck, final_check from pending_uploads"
                             : "select k,state,file_id from lab_jobs"),
                     "pets",db.queryForList("select photo_file_id from pets"),
                     "paused",paused,"mysql",db.queryForObject("select version()",String.class));
@@ -398,7 +422,7 @@ public class Lab {
                 var counter = metrics.find(name).counter();
                 if (counter != null) map.put(name+".count", counter.count());
             }
-            for (String name : List.of("hikaricp.connections.usage","lab.tx")) {
+            for (String name : List.of("hikaricp.connections.usage","lab.tx","lab.delete.lock")) {
                 var timer=metrics.find(name).timer();
                 if (timer!=null) {
                     map.put(name+".ms",timer.totalTime(TimeUnit.MILLISECONDS));

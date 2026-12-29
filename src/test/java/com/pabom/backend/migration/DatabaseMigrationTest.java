@@ -89,6 +89,26 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    void preservesPendingStagesWhenAddingFinalCheck() {
+        var dataSource = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        Flyway.configure().dataSource(dataSource).target("20261229000100").load().migrate();
+        var jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("""
+                INSERT INTO pending_uploads(storage_key, created_at, due_at, attempts, recheck)
+                VALUES ('files/initial', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, FALSE),
+                       ('files/recheck', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 2, TRUE)
+                """);
+        var upgrade = Flyway.configure().dataSource(dataSource).target("20261229000200").load();
+        assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
+        upgrade.validate();
+        assertThat(jdbc.queryForList("SELECT final_check FROM pending_uploads", Boolean.class))
+                .containsExactly(false, false);
+        assertThat(jdbc.queryForObject("SELECT attempts FROM pending_uploads WHERE recheck = TRUE", Integer.class))
+                .isEqualTo(2);
+    }
+
+    @Test
     void appliesAllMigrationsToAnEmptyDatabase() {
         Boolean success = jdbcTemplate.queryForObject(
                 "SELECT success FROM flyway_schema_history WHERE version = ?",

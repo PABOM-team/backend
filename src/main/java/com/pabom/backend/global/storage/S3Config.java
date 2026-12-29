@@ -12,6 +12,13 @@ public class S3Config {
     @Bean
     S3Client s3Client(S3Properties properties) {
         return S3Client.builder()
+                .region(Region.of(properties.region()))
+                .build();
+    }
+
+    @Bean(defaultCandidate = false)
+    S3Client uploadS3Client(S3Properties properties) {
+        return S3Client.builder()
                 .overrideConfiguration(config -> config.retryStrategy(strategy -> strategy.maxAttempts(2)))
                 .region(Region.of(properties.region()))
                 .build();

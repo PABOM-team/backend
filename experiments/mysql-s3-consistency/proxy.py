@@ -30,7 +30,13 @@ class Relay(BaseHTTPRequestHandler):
         self.server.events.append(event)
         if event['action'] == 'late':
             self.server.release.wait(20)
-        if event['action'] == 'outage':
+        if self.command == 'DELETE' and self.server.delete_delay:
+            time.sleep(self.server.delete_delay)
+        if self.command == 'DELETE' and self.server.delete_failures:
+            self.server.delete_failures -= 1
+            event['action'] = 'delete-fault'
+            status, headers, data = 503, [], b'<Error><Code>SlowDown</Code></Error>'
+        elif event['action'] == 'outage':
             time.sleep(1)
             status, headers, data = 503, [], b'<Error><Code>SlowDown</Code></Error>'
         elif self.server.upstream:
@@ -89,6 +95,8 @@ def start(upstream):
     server.upstream = upstream
     server.objects = {}
     server.events = []
+    server.delete_delay = 0
+    server.delete_failures = 0
     server.release = threading.Event()
     server.fault = 'pass'
     threading.Thread(target=server.serve_forever, daemon=True).start()

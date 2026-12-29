@@ -23,15 +23,18 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequ
 class S3FileStorageAdapterTest {
 
     private S3Client s3Client;
+    private S3Client uploadClient;
     private S3Presigner presigner;
     private S3FileStorageAdapter adapter;
 
     @BeforeEach
     void setUp() {
         s3Client = mock(S3Client.class);
+        uploadClient = mock(S3Client.class);
         presigner = mock(S3Presigner.class);
         adapter = new S3FileStorageAdapter(
                 s3Client,
+                uploadClient,
                 presigner,
                 new S3Properties("ap-northeast-2", "private-bucket", 600)
         );
@@ -43,7 +46,7 @@ class S3FileStorageAdapterTest {
         adapter.delete("files/1/key.jpg");
 
         ArgumentCaptor<PutObjectRequest> putCaptor = ArgumentCaptor.forClass(PutObjectRequest.class);
-        verify(s3Client).putObject(putCaptor.capture(), any(RequestBody.class));
+        verify(uploadClient).putObject(putCaptor.capture(), any(RequestBody.class));
         assertThat(putCaptor.getValue().bucket()).isEqualTo("private-bucket");
         assertThat(putCaptor.getValue().key()).isEqualTo("files/1/key.jpg");
         assertThat(putCaptor.getValue().contentType()).isEqualTo("image/jpeg");

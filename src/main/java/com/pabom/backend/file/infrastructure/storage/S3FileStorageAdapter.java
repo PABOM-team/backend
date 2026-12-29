@@ -3,7 +3,7 @@ package com.pabom.backend.file.infrastructure.storage;
 import com.pabom.backend.file.application.port.FileStoragePort;
 import com.pabom.backend.global.storage.S3Properties;
 import java.time.Duration;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -14,12 +14,20 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
 @Component
-@RequiredArgsConstructor
 public class S3FileStorageAdapter implements FileStoragePort {
 
     private final S3Client s3Client;
+    private final S3Client uploadClient;
     private final S3Presigner s3Presigner;
     private final S3Properties properties;
+
+    public S3FileStorageAdapter(S3Client s3Client, @Qualifier("uploadS3Client") S3Client uploadClient,
+            S3Presigner s3Presigner, S3Properties properties) {
+        this.s3Client = s3Client;
+        this.uploadClient = uploadClient;
+        this.s3Presigner = s3Presigner;
+        this.properties = properties;
+    }
 
     @Override
     public void upload(String storageKey, String contentType, byte[] content) {
@@ -31,7 +39,7 @@ public class S3FileStorageAdapter implements FileStoragePort {
                 .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(5))
                         .apiCallAttemptTimeout(Duration.ofSeconds(2)))
                 .build();
-        s3Client.putObject(request, RequestBody.fromBytes(content));
+        uploadClient.putObject(request, RequestBody.fromBytes(content));
     }
 
     @Override
