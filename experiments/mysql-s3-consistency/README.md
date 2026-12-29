@@ -1,0 +1,64 @@
+# MySQL–S3 장애 실험
+
+저장소 루트에서 실행한다. Java 21 JDK, Python 3.10 이상, Bash, Git, 로컬 Docker Engine 또는 Docker Desktop과 Compose v2의 `up --wait`, Gradle 의존성 캐시 또는 다운로드 연결이 필요하다. Mac Apple Silicon과 Linux에서 기본 아키텍처를 사용한다. Docker Desktop을 먼저 시작한다.
+
+```bash
+cd experiments/mysql-s3-consistency
+./setup.sh
+./run-all.sh --smoke
+./run-all.sh --repeat 3 --concurrency 8
+./run-all.sh --scenario S03
+./collect-results.sh
+./cleanup.sh
+```
+
+각 실행 스크립트가 setup을 호출한다. Smoke는 S02·S03·S06·S11·S12를 한 번씩 실행한다. 전체는 S01–S12와 LOAD를 방식별로 반복한다. 단일 방식 또는 부하만 실행할 수 있다.
+
+```bash
+./run-baseline.sh --scenario S06
+./run-comparison.sh --scenario S02
+./run-load-test.sh --repeat 5 --concurrency 12
+```
+
+반복 1–100, 동시 업로드 1–32를 지원한다. 한 작업 디렉터리에서 한 번에 하나씩 실행한다. `./collect-results.sh <run-id>`로 특정 실행을 재집계한다. 실행 중 콘솔의 FAIL은 관측된 정합성 또는 가용성 실패다. ERROR는 주입·실행 오류이며 종료 코드 1과 로그를 남긴다.
+
+## 격리와 실행
+
+setup은 로컬 Unix 소켓, Java, Compose 설정과 서비스 health check를 확인한다. 무작위 Compose 프로젝트 ID를 .state에 기록한다. MySQL 8.4는 tmpfs, LocalStack 4.6.0은 S3 전용이며 둘 다 동적 루프백 포트를 사용한다. 외부 AWS 접속 없이 고정된 시험 자격증명과 로컬 엔드포인트를 사용한다. JVM은 별도 환경과 설정을 사용하며 기존 애플리케이션 설정을 읽지 않는다. cleanup은 해당 프로젝트의 컨테이너·네트워크·볼륨만 제거한다. 결과는 보존한다.
+
+lab.gradle은 기존 main 클래스와 런타임 의존성을 실험용으로 준비한다. Lab.java는 Spring Boot, Flyway, JPA, 실제 FileUploadService, FileCleanupService, FileCleanupScheduler, PhotoUsageService, SharedPhotoService, S3FileStorageAdapter를 선택적으로 로드한다. 실험 HTTP API는 인증·컨트롤러·multipart 비용을 제외한 서비스 호출을 측정한다. 실험 전용 데이터만 사용한다. 초기화는 전용 버킷의 전체 객체와 실험 DB의 사용자·파일·개체·공유·작업 데이터를 지운다.
+
+방식마다 1회 업로드로 예열하고 매 시나리오를 새 사용자 두 명과 첨부된 보호 사진 한 장으로 시작한다. 각 JVM은 2 CPU 기준, 최대 힙 512MiB, Hikari 4개, 연결 대기 2.5초, Tomcat 최대 48개 스레드다. 요청 제한 22초, JVM 시작 90초, 시나리오 제한 150초다. 실험 공통 SDK 설정은 최대 2회, PUT 전체 5초·시도 2초, 기존 DELETE 15초·시도 5초다. 스케줄러를 직접 호출하고 재시도 지연을 100ms로 줄인다. 운영 주기와 기본 SDK 제한은 FINDINGS.md에 기록했다.
+
+## 방식과 장애
+
+- A는 원본 업로드·보상·정리 경로다.
+- B는 고정 1×1 PNG만 다룬다. 사용자와 한도를 검증하고 키·내용을 PENDING으로 커밋한 뒤 트랜잭션 밖에서 PUT한다. 파일 저장 시 사용자와 한도를 재검증하고 DONE과 파일 ID를 함께 커밋한다. 명시적 롤백은 CANCEL과 보상 삭제로 처리한다. 응답 유실·강제 종료 후에는 같은 키로 재생한다. 성공한 작업의 재실행은 기존 ID를 반환한다. 복구는 실험 제어기가 호출한다. 재시도 상한, 작업 보관 기한, 대용량 페이로드와 외부 요청 멱등키는 별도 설계 대상이다.
+- C는 A에 ListObjectsV2 2개 단위 페이지 탐색을 추가한다. files/ 범위, 2초 유예, 물리 키와 미완료 작업 재검증 후 삭제한다. 단일 JVM의 읽기·쓰기 잠금으로 업로드와 정리를 배타적으로 제어한다. 업로드 중에는 스캔을 건너뛰고 이후 다시 실행한다. 여러 JVM이 공유하는 잠금은 없다.
+
+| ID | 주입과 판정 |
+|---|---|
+| S01·02 | 파일 저장 뒤 URL 발급에서 예외를 던져 실제 DB 롤백을 유도한다. S02는 보상 DELETE까지 실패시킨다. |
+| S03 | PUT 성공 직후 Runtime.halt(73)로 JVM을 종료하고 새 JVM에서 DB·S3를 조사한다. |
+| S04·05 | DELETED 커밋 후 DELETE 직전 또는 성공 직후 예외를 던진다. DB 상태와 객체 유무를 확인하고 재시도한다. |
+| S06 | HTTP 중계기가 성공한 PUT 응답을 6초 지연해 SDK timeout을 유도한다. 중계기에서 성공을 확인한다. |
+| S07 | S04 실패 상태에서 JVM을 재시작하고 스케줄러를 호출한다. |
+| S08 | 사용자·파일 잠금 상태로 첨부 커밋을 지연하고 삭제 후보 등록과 경합시킨다. |
+| S09 | 실제 공유 서비스로 다른 사용자 파일 행을 만들고 원본과 마지막 참조를 순차 삭제한다. 인계 카드 API 전체는 기존 통합 테스트 범위다. |
+| S10 | 같은 파일의 삭제를 동시에 요청하고 B는 완료된 작업을 중복 재생한다. |
+| S11 | PUT 후 DB 반영 전 멈추고 유예 기간 경과 뒤 복구를 시도한다. |
+| S12·LOAD | 동시 업로드와 정상 사진 사용량 조회 4건을 실행한다. S12는 1초 지연 후 HTTP 503을 반환한다. LOAD는 정상 대조군이다. |
+
+S01·02·04·05·07은 실험 어댑터 예외, S03은 프로세스 종료, S06·12는 실제 HTTP 통신을 이용한다. S06은 LocalStack의 성공 응답을 지연시키므로 실제 AWS의 네트워크 단절이나 TLS 동작과 차이가 있다. IAM, 버전 관리, 삭제 마커, 수명 주기, 실제 요금과 AWS 지연 분포는 검증 범위 밖이다.
+
+## 결과 읽기
+
+`results/<run-id>/metadata.json`은 실행 조건, `baseline/` 및 `candidates/`의 JSON은 원본 스냅샷과 요청·메트릭·S3 호출, `logs/`는 JVM 로그다. comparison.csv와 summary.md는 집계다. 메트릭 샘플은 원본 JSON의 samples에 포함한다. 식별자는 메트릭 라벨에 넣지 않는다.
+
+- 초기 고아는 장애 관측 시점의 객체 키에서 모든 파일의 물리 키를 뺀 집합이다. 최종 고아는 복구 후 같은 계산이다. DELETED 외 파일의 누락, 보호 사진 손실, 미완료 작업, 예상 수량 초과, 정상 조회 실패를 검사한다. 중복 수는 예상 최종 객체 수를 초과한 개수다. B의 재생 성공은 TEMP 한 건, A와 C의 실패 업로드는 객체 제거가 목표다.
+- 복구율은 S01–S07의 통과 실행 수를 전체 실행 수로 나눈다. 실패 작업 수는 실패 업로드 요청과 실패한 삭제 작업의 합이다. 복구 성공 작업 수는 통과한 실행의 실패 작업 수다. S12의 정상 조회 실패는 별도 read_errors로 집계한다.
+- 복구 시간은 장애 관측부터 최종 상태 확인까지다. S03은 종료 코드 확인, S07은 실패 상태 확인 전부터 재시작을 포함한다. completion_ms는 시나리오 시작부터 최종 검증까지다. 미복구는 복구 시간 N/A다.
+- HTTP 백분위는 nearest-rank 방식이며 실패 응답도 포함한다. http_s는 측정한 요청 수를 최초 요청 시작부터 마지막 응답까지의 초로 나눈다. tx_ms와 connection_ms는 Micrometer 타이머 합계 증가분을 횟수 증가분으로 나눈 값이다. 재시작 구간은 N/A다. CPU는 JVM 프로세스 사용률, 메모리는 JVM 사용량, Pending과 스레드는 약 50ms 간격 표본의 최댓값이다. 계측과 상태 검증도 DB 및 LIST 비용에 포함된다.
+- PUT·GET·DELETE는 중계기 관측 횟수다. GET은 검증용 LIST를 포함한다. repeated_puts는 동일 키 재호출로 SDK와 작업 재실행을 포함한다. recovery_passes는 명시적으로 요청한 복구 횟수다. 예상 비용은 리전별 PUT/LIST 단가에 해당 호출 수를 곱해 산정한다. 실제 청구액은 측정하지 않는다.
+
+전달할 파일은 `results/<run-id>/metadata.json`, `results/<run-id>/comparison.csv`, `results/<run-id>/summary.md`다. ERROR가 있는 경우 해당 방식의 `logs/A.log`, `logs/B.log` 또는 `logs/C.log`와 해당 JSON을 함께 전달한다. 단일 표본으로 성능을 확정하지 않는다.

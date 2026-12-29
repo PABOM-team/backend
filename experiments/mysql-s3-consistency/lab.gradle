@@ -1,0 +1,15 @@
+gradle.projectsLoaded {
+    gradle.rootProject.with {
+        tasks.register('labClasspath') {
+            dependsOn 'classes'
+            doLast {
+                def lab = file('experiments/mysql-s3-consistency')
+                sync {
+                    from sourceSets.main.output
+                    into new File(lab, '.app')
+                }
+                new File(lab, '.classpath').text = files(new File(lab, '.app'), configurations.runtimeClasspath).asPath
+            }
+        }
+    }
+}
