@@ -30,6 +30,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class FileUploadServiceTest {
 
@@ -39,17 +41,22 @@ class FileUploadServiceTest {
     private FileStoragePort fileStoragePort;
     private FileUploadService service;
     private PhotoUsageService photoUsage;
+    private UploadRecoveryService recovery;
 
     @BeforeEach
     void setUp() {
         fileRepository = org.mockito.Mockito.mock(FileRepository.class);
         fileStoragePort = org.mockito.Mockito.mock(FileStoragePort.class);
         photoUsage = org.mockito.Mockito.mock(PhotoUsageService.class);
+        recovery = org.mockito.Mockito.mock(UploadRecoveryService.class);
+        var manager = org.mockito.Mockito.mock(PlatformTransactionManager.class);
         service = new FileUploadService(
                 fileRepository,
                 fileStoragePort,
                 Clock.fixed(NOW, ZoneOffset.UTC),
-                photoUsage
+                photoUsage,
+                new TransactionTemplate(manager),
+                recovery
         );
         given(fileRepository.save(any(File.class))).willAnswer(invocation -> invocation.getArgument(0));
         given(fileStoragePort.createDownloadUrl(anyString(), any())).willReturn("https://signed.example/file");
@@ -174,7 +181,7 @@ class FileUploadServiceTest {
 
         ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
         verify(fileStoragePort).upload(keyCaptor.capture(), anyString(), any());
-        verify(fileStoragePort).delete(keyCaptor.getValue());
+        verify(recovery).compensate(keyCaptor.getValue());
     }
 
     @Test

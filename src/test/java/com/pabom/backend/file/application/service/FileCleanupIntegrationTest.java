@@ -3,6 +3,7 @@ package com.pabom.backend.file.application.service;
 import static com.pabom.backend.pet.application.command.PatchValue.absent;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -82,10 +83,14 @@ class FileCleanupIntegrationTest {
     @Autowired FileCleanupService cleanup;
     @Autowired FileJpaRepository files;
     @Autowired SharedPhotoObjectRepository sharedObjects;
+    @Autowired SharedPhotoService sharedPhotos;
     @Autowired UserJpaRepository users;
     @Autowired com.pabom.backend.user.domain.repository.UserRepository userRepository;
     @Autowired PhotoUsageService usage;
     @Autowired FileUploadService uploadService;
+    @Autowired UploadRecoveryService recovery;
+    @Autowired com.zaxxer.hikari.HikariDataSource pool;
+    @Autowired io.micrometer.core.instrument.MeterRegistry metrics;
     @Autowired FileQueryService downloads;
     @Autowired PetJpaRepository pets;
     @Autowired PetCommandService petCommands;
@@ -103,14 +108,156 @@ class FileCleanupIntegrationTest {
 
     @BeforeEach
     void setup() {
+        jdbc.update("DELETE FROM pending_uploads");
         revisions.deleteAll();
         records.deleteAll();
         pets.deleteAll();
         files.deleteAll();
+        sharedObjects.deleteAll();
         when(clock.instant()).thenReturn(NOW);
         when(clock.getZone()).thenReturn(ZoneOffset.UTC);
         ownerId = users.saveAndFlush(User.pending(OAuthProvider.GOOGLE, UUID.randomUUID().toString(),
                 "cleanup", NOW)).getId();
+    }
+
+    @Test
+    void refusesAnOuterTransactionBeforeCallingStorage() throws Exception {
+        var command = uploadCommand(png(), null);
+        assertThatThrownBy(() -> transactions.execute(status -> uploadService.upload(command)))
+                .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void commitsReservationBeforePutAndReleasesConnectionsDuringStorageCalls() throws Exception {
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+            assertThat(jdbc.queryForObject("SELECT storage_key FROM pending_uploads", String.class))
+                    .isEqualTo(invocation.getArgument(0, String.class));
+            throw new IllegalStateException("lost response");
+        }).when(storage).upload(anyString(), anyString(), any());
+        var command = uploadCommand(png(), null);
+        assertBusinessError(() -> uploadService.upload(command), FileErrorCode.FILE_UPLOAD_FAILED);
+        assertThat(files.count()).isZero();
+        String key = jdbc.queryForObject("SELECT storage_key FROM pending_uploads", String.class);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+            return null;
+        }).when(storage).delete(key);
+        recovery.processDueUploads();
+        verify(storage, never()).delete(key);
+        assertThat(metrics.get("pabom.upload.pending").gauge().value()).isEqualTo(1);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(120));
+        recovery.processDueUploads();
+        assertThat(metrics.get("pabom.upload.oldest.seconds").gauge().value()).isEqualTo(120);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(720));
+        recovery.processDueUploads();
+        recovery.processDueUploads();
+        verify(storage, times(2)).delete(key);
+        assertThat(metrics.get("pabom.upload.pending").gauge().value()).isEqualTo(1);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4319));
+        recovery.processDueUploads();
+        verify(storage, times(2)).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4320));
+        recovery.processDueUploads();
+        recovery.processDueUploads();
+        verify(storage, times(3)).delete(key);
+        assertThat(metrics.get("pabom.upload.pending").gauge().value()).isZero();
+    }
+
+    @Test
+    void recoveryCannotDeleteACommittedFileEvenIfTheCommitResponseFails() throws Exception {
+        doAnswer(invocation -> {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    throw new IllegalStateException("commit response lost");
+                }
+            });
+            return "signed";
+        }).when(storage).createDownloadUrl(anyString(), any());
+        var command = uploadCommand(png(), null);
+        assertThatThrownBy(() -> uploadService.upload(command)).hasMessage("commit response lost");
+        assertThat(files.count()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pending_uploads", Long.class)).isZero();
+        verify(storage, never()).delete(anyString());
+    }
+
+    @Test
+    void revalidatesReplacementAfterPutBeforePublishing() throws Exception {
+        File original = upload(FilePurpose.RECORD_PHOTO, NOW);
+        Pet pet = pet(null);
+        record(pet, original.getId());
+        doAnswer(invocation -> {
+            jdbc.update("UPDATE files SET status = 'DELETED' WHERE id = ?", original.getId());
+            return null;
+        }).when(storage).upload(anyString(), anyString(), any());
+        var command = uploadCommand(png(), original.getId());
+        assertBusinessError(() -> uploadService.upload(command), FileErrorCode.FILE_NOT_FOUND);
+        assertThat(files.count()).isEqualTo(1);
+        verify(storage).delete(anyString());
+    }
+
+    @Test
+    void blocksCompensationForAKeyRetainedOnlyByASharedPhoto() {
+        File source = upload(FilePurpose.PET_PHOTO, NOW);
+        Long receiver = users.saveAndFlush(User.pending(OAuthProvider.GOOGLE, UUID.randomUUID().toString(),
+                "receiver", NOW)).getId();
+        File copy = transactions.execute(status -> sharedPhotos.copy(source.getId(), ownerId, receiver,
+                FilePurpose.PET_PHOTO, null, null, NOW));
+        files.deleteById(source.getId());
+        transactions.executeWithoutResult(status -> recovery.reserve(source.getStorageKey()));
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(120));
+        recovery.processDueUploads();
+
+        assertThat(files.findById(copy.getId())).isPresent();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pending_uploads", Long.class)).isEqualTo(1);
+        verify(storage, never()).delete(source.getStorageKey());
+    }
+
+    @Test
+    void retriesFailedConfirmationWithoutRepeatingTheFirstStage() {
+        String key = "files/failed-upload";
+        transactions.executeWithoutResult(status -> recovery.reserve(key));
+        doAnswer(invocation -> null).doThrow(new IllegalStateException("second delete failed"))
+                .doNothing().when(storage).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(120));
+        recovery.processDueUploads();
+        when(clock.instant()).thenReturn(NOW.plusSeconds(720));
+        recovery.processDueUploads();
+        recovery.processDueUploads();
+        verify(storage, times(2)).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(1020));
+        recovery.processDueUploads();
+        verify(storage, times(3)).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4620));
+        recovery.processDueUploads();
+        verify(storage, times(4)).delete(key);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pending_uploads", Long.class)).isZero();
+    }
+
+    @Test
+    void retriesFinalCheckWithoutAllowingPublicationOrRestartingEarlierStages() {
+        String key = "files/late-put";
+        transactions.executeWithoutResult(status -> recovery.reserve(key));
+        recovery.compensate(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(600));
+        recovery.processDueUploads();
+        assertBusinessError(() -> transactions.executeWithoutResult(status -> recovery.finish(key)),
+                FileErrorCode.FILE_UPLOAD_FAILED);
+        doThrow(new IllegalStateException("final delete failed")).doNothing().when(storage).delete(key);
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4200));
+        recovery.processDueUploads();
+        recovery.processDueUploads();
+        verify(storage, times(3)).delete(key);
+        assertThat(jdbc.queryForObject("SELECT final_check FROM pending_uploads", Boolean.class)).isTrue();
+        when(clock.instant()).thenReturn(NOW.plusSeconds(4500));
+        recovery.processDueUploads();
+        verify(storage, times(4)).delete(key);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pending_uploads", Long.class)).isZero();
     }
 
     @Test

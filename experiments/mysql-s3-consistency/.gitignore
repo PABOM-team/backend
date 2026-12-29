@@ -1,0 +1,8 @@
+results/
+.classpath
+.classes/
+.app/
+__pycache__/
+.state
+.legacy/
+.baseline.*/
