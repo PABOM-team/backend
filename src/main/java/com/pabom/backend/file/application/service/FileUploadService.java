@@ -7,9 +7,6 @@ import com.pabom.backend.file.domain.entity.File;
 import com.pabom.backend.file.domain.error.FileErrorCode;
 import com.pabom.backend.file.domain.repository.FileRepository;
 import com.pabom.backend.global.error.BusinessException;
-import com.pabom.backend.global.monitoring.OperationalEvents;
-import com.pabom.backend.global.monitoring.OperationalEvents.Area;
-import com.pabom.backend.global.monitoring.OperationalEvents.Operation;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Clock;
@@ -21,8 +18,9 @@ import java.util.UUID;
 import javax.imageio.ImageIO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
@@ -39,51 +37,69 @@ public class FileUploadService {
     private final FileRepository fileRepository;
     private final FileStoragePort fileStoragePort;
     private final Clock clock;
-
     private final PhotoUsageService photoUsage;
+    private final TransactionTemplate transactions;
+    private final UploadRecoveryService recovery;
 
-    @Transactional
+    @Transactional(propagation = Propagation.NEVER)
     public FileUploadResult upload(UploadFileCommand command) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Upload requires a transaction-free caller");
+        }
         validateCommand(command);
-        photoUsage.lockOwner(command.ownerId());
-        photoUsage.validateUpload(command.ownerId(), command.purpose(), command.replacesPhotoId());
-        ImageMetadata metadata = inspectImage(command.content(), command.declaredContentType());
-        Instant uploadedAt = clock.instant();
-        String storageKey = createStorageKey(command, metadata.contentType());
-
+        PreparedUpload prepared = transactions.execute(status -> {
+            validateOwner(command);
+            var metadata = inspectImage(command.content(), command.declaredContentType());
+            String key = createStorageKey(command, metadata.contentType());
+            recovery.reserve(key);
+            return new PreparedUpload(key, metadata, clock.instant());
+        });
+        String storageKey = prepared.key();
+        ImageMetadata metadata = prepared.metadata();
         uploadToStorage(storageKey, metadata.contentType(), command.content());
-        boolean rollbackCleanupRegistered = registerRollbackCleanup(storageKey);
         try {
-            File file = File.temporary(
-                    command.ownerId(),
-                    command.purpose(),
-                    metadata.contentType(),
-                    command.content().length,
-                    metadata.width(),
-                    metadata.height(),
-                    storageKey,
-                    uploadedAt
-            );
-            file.restrictToReplacement(command.replacesPhotoId());
-            file = fileRepository.save(file);
-            String url = fileStoragePort.createDownloadUrl(storageKey, DOWNLOAD_URL_VALIDITY);
-            return new FileUploadResult(
-                    file.getId(),
-                    file.getPurpose(),
-                    file.getContentType(),
-                    file.getSizeBytes(),
-                    file.getWidth(),
-                    file.getHeight(),
-                    url,
-                    file.getStatus(),
-                    file.getTempExpiresAt()
-            );
+            return transactions.execute(status -> {
+                validateOwner(command);
+                recovery.finish(storageKey);
+                return save(command, metadata, storageKey, prepared.uploadedAt());
+            });
         } catch (RuntimeException exception) {
-            if (!rollbackCleanupRegistered) {
-                cleanup(storageKey, exception);
-            }
+            recovery.compensate(storageKey);
             throw exception;
         }
+    }
+
+    private void validateOwner(UploadFileCommand command) {
+        photoUsage.lockOwner(command.ownerId());
+        photoUsage.validateUpload(command.ownerId(), command.purpose(), command.replacesPhotoId());
+    }
+
+    private FileUploadResult save(UploadFileCommand command, ImageMetadata metadata, String storageKey,
+            Instant uploadedAt) {
+        File file = File.temporary(
+                command.ownerId(),
+                command.purpose(),
+                metadata.contentType(),
+                command.content().length,
+                metadata.width(),
+                metadata.height(),
+                storageKey,
+                uploadedAt
+        );
+        file.restrictToReplacement(command.replacesPhotoId());
+        file = fileRepository.save(file);
+        String url = fileStoragePort.createDownloadUrl(storageKey, DOWNLOAD_URL_VALIDITY);
+        return new FileUploadResult(
+                file.getId(),
+                file.getPurpose(),
+                file.getContentType(),
+                file.getSizeBytes(),
+                file.getWidth(),
+                file.getHeight(),
+                url,
+                file.getStatus(),
+                file.getTempExpiresAt()
+        );
     }
 
     private void validateCommand(UploadFileCommand command) {
@@ -163,34 +179,7 @@ public class FileUploadService {
         }
     }
 
-    private boolean registerRollbackCleanup(String storageKey) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            return false;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCompletion(int status) {
-                if (status != STATUS_COMMITTED) {
-                    try {
-                        fileStoragePort.delete(storageKey);
-                    } catch (RuntimeException cleanupFailure) {
-                        OperationalEvents.dependencyFailed(Area.S3, Operation.UPLOAD_ROLLBACK, cleanupFailure);
-                        // The original transaction failure must remain the primary failure.
-                    }
-                }
-            }
-        });
-        return true;
-    }
-
-    private void cleanup(String storageKey, RuntimeException originalException) {
-        try {
-            fileStoragePort.delete(storageKey);
-        } catch (RuntimeException cleanupException) {
-            OperationalEvents.dependencyFailed(Area.S3, Operation.UPLOAD_ROLLBACK, cleanupException);
-            originalException.addSuppressed(cleanupException);
-        }
-    }
+    private record PreparedUpload(String key, ImageMetadata metadata, Instant uploadedAt) {}
 
     private record ImageMetadata(String contentType, int width, int height) {
     }
