@@ -1,6 +1,7 @@
 """Loopback-only S3 relay. Delay the response after the upstream PUT has succeeded."""
 import datetime
 import http.client
+import re
 import threading
 import time
 import urllib.parse
@@ -22,9 +23,13 @@ class Relay(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         path = urllib.parse.urlsplit(self.path)
         put = self.command == 'PUT' and path.path.startswith('/pabom-lab/files/')
+        attempt = re.search(r'\battempt=(\d+)', self.headers.get('amz-sdk-request', ''))
         event = dict(method=self.command, path=path.path, time=time.time(),
+                     sdk_attempt=int(attempt.group(1)) if attempt else None,
                      action=self.server.fault if put else 'pass')
         self.server.events.append(event)
+        if event['action'] == 'late':
+            self.server.release.wait(20)
         if event['action'] == 'outage':
             time.sleep(1)
             status, headers, data = 503, [], b'<Error><Code>SlowDown</Code></Error>'
@@ -84,6 +89,7 @@ def start(upstream):
     server.upstream = upstream
     server.objects = {}
     server.events = []
+    server.release = threading.Event()
     server.fault = 'pass'
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

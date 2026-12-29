@@ -31,6 +31,23 @@ Spring MVC의 매핑 템플릿과 고정 fallback을 사용한다. 서로 다른
 
 `http.server.requests`에만 10, 25, 50, 100, 250, 500ms와 1, 2, 5, 10, 30s 경계를 지정한다. 짧은 API 지연과 수 초의 외부 의존성 지연을 같은 버킷으로 집계한다. `+Inf`를 포함해 HTTP 고유 태그 조합당 버킷 12개가 추가된다. 100개 조합이면 버킷 1,200개와 count/sum 200개를 Cloud로 보낸다. 100은 산정 예시이며 URI 한도와 HTTP 태그 조합 수는 별개다. p95는 버킷 내 근사치이며 p95가 최상위 열린 구간에 있으면 Prometheus는 마지막 유한 경계 30초를 반환한다. HTTP `_max`와 진행 중 요청 메트릭은 아래 Cloud 전송 대상에서 제외한다. [Spring Boot 메트릭](https://docs.spring.io/spring-boot/3.5/reference/actuator/metrics.html), [Micrometer 히스토그램](https://docs.micrometer.io/micrometer/reference/1.15/concepts/histogram-quantiles.html)
 
+### 미완료 업로드
+
+`pabom_upload_pending`은 복구 배치 종료 시점의 전체 미완료 건수다. `pabom_upload_oldest_seconds`는 같은 스냅샷에서 가장 오래된 작업의 현재 경과 시간이다. 초기값은 0이며 기본 5분 간격으로 갱신한다. 조회 실패 시 마지막 값이 유지된다. 각 인스턴스가 같은 DB를 읽으므로 최댓값으로 집계한다.
+
+`pabom_upload_recovery_success_total`은 최종 작업 제거, `pabom_upload_recovery_failure_total`은 복구 시도 실패, `pabom_upload_recovery_retries_total`은 같은 단계의 재시도를 센다. 두 번째 확인 삭제는 별도 단계다. `pabom_upload_recovery_duration_seconds_count`와 `_sum`은 선점 시도부터 결과 처리까지 측정하며 예약 대기 시간은 제외한다. ID나 객체 키를 태그에 넣지 않는다. UPLOAD_RECOVERY는 기존 구조화 실패 필터에 포함한다.
+
+알림 후보는 가장 오래된 작업 30분 초과가 5분 지속되는 경우와 10분 내 실패 3회 이상이다. 배치 지연, S3 장애, 권한 오류를 함께 확인한다. 환경별 기준은 실제 관측 후 조정한다.
+
+```promql
+max(pabom_upload_pending{job="pabom-backend",environment="prod"})
+max(pabom_upload_oldest_seconds{job="pabom-backend",environment="prod"}) > 1800
+sum(increase(pabom_upload_recovery_failure_total{job="pabom-backend",environment="prod"}[10m])) >= 3
+sum(rate(pabom_upload_recovery_duration_seconds_sum{job="pabom-backend",environment="prod"}[5m]))
+/
+sum(rate(pabom_upload_recovery_duration_seconds_count{job="pabom-backend",environment="prod"}[5m]))
+```
+
 ## 구조화 이벤트
 
 `pabom.monitoring` Logger는 한 줄 JSON을 표준 출력에 기록한다. 기존 콘솔 진단 메시지와 Stack Trace는 로컬 journal에 남으며, 여러 줄 진단의 후속 줄은 `| `로 시작한다. 큰 진단 줄도 분할하고 그 후속 줄에 같은 접두사를 붙인다. 요청 값에 줄바꿈이 들어와도 일반 콘솔 출력에서 별도의 구조화 이벤트를 만들 수 없다.
@@ -82,7 +99,7 @@ prometheus.relabel "pabom_prod" {
   forward_to = [prometheus.remote_write.grafana_cloud.receiver]
   rule {
     source_labels = ["__name__"]
-    regex         = "up|scrape_(duration_seconds|samples_scraped|samples_post_metric_relabeling)|jvm_memory_(used|max)_bytes|jvm_gc_(pause_seconds_(count|sum)|memory_allocated_bytes_total)|jvm_threads_live_threads|process_(cpu_usage|uptime_seconds|start_time_seconds)|application_(started|ready)_time_seconds|http_server_requests_seconds_(count|sum|bucket)|hikaricp_connections_(active|idle|pending|max|timeout_total)"
+    regex         = "up|scrape_(duration_seconds|samples_scraped|samples_post_metric_relabeling)|jvm_memory_(used|max)_bytes|jvm_gc_(pause_seconds_(count|sum)|memory_allocated_bytes_total)|jvm_threads_live_threads|process_(cpu_usage|uptime_seconds|start_time_seconds)|application_(started|ready)_time_seconds|http_server_requests_seconds_(count|sum|bucket)|hikaricp_connections_(active|idle|pending|max|timeout_total)|pabom_upload_(pending|oldest_seconds|recovery_(success_total|failure_total|retries_total|duration_seconds_(count|sum)))"
     action        = "keep"
   }
 }
@@ -135,7 +152,7 @@ loki.process "pabom_prod_events" {
         (regexMatch "^(INFO|ERROR)$" (.level | default ""))
         (regexMatch "^(APPLICATION_READY|SHUTDOWN_STARTED|STARTUP_FAILED|HTTP_5XX|UPSTREAM_FAILURE|TASK_FAILURE|RETRIES_EXHAUSTED)$" (.event | default ""))
         (regexMatch "^(APPLICATION|HTTP|DB|S3|KAKAO_OAUTH|GOOGLE_OAUTH|EXPO|SCHEDULER)$" (.area | default ""))
-        (regexMatch "^(STARTUP|SHUTDOWN|HTTP_REQUEST|DB_HEALTH|EXPO_SEND|EXPO_RECEIPTS|FILE_CLEANUP|FILE_CLEANUP_RETRY|UPLOAD_ROLLBACK|PET_CLEANUP|WITHDRAWAL_CLEANUP|HANDOVER_EXPIRATION|CARE_REMINDER|CARE_REMINDER_PREPARATION)$" (.operation | default ""))
+        (regexMatch "^(STARTUP|SHUTDOWN|HTTP_REQUEST|DB_HEALTH|EXPO_SEND|EXPO_RECEIPTS|FILE_CLEANUP|FILE_CLEANUP_RETRY|UPLOAD_ROLLBACK|UPLOAD_RECOVERY|PET_CLEANUP|WITHDRAWAL_CLEANUP|HANDOVER_EXPIRATION|CARE_REMINDER|CARE_REMINDER_PREPARATION)$" (.operation | default ""))
       -}}
         {{- $safe := dict "schema" .schema "timestamp" .timestamp "level" .level "event" .event "area" .area "operation" .operation -}}
         {{- if regexMatch "^[A-Z0-9_]{1,100}$" (.error_code | default "") -}}

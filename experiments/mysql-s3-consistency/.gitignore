@@ -4,3 +4,5 @@ results/
 .app/
 __pycache__/
 .state
+.legacy/
+.baseline.*/

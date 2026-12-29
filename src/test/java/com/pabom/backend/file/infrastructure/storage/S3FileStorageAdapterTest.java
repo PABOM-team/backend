@@ -48,6 +48,9 @@ class S3FileStorageAdapterTest {
         assertThat(putCaptor.getValue().key()).isEqualTo("files/1/key.jpg");
         assertThat(putCaptor.getValue().contentType()).isEqualTo("image/jpeg");
         assertThat(putCaptor.getValue().acl()).isNull();
+        var timeout = putCaptor.getValue().overrideConfiguration().orElseThrow();
+        assertThat(timeout.apiCallTimeout()).contains(Duration.ofSeconds(5));
+        assertThat(timeout.apiCallAttemptTimeout()).contains(Duration.ofSeconds(2));
 
         ArgumentCaptor<DeleteObjectRequest> deleteCaptor = ArgumentCaptor.forClass(DeleteObjectRequest.class);
         verify(s3Client).deleteObject(deleteCaptor.capture());

@@ -3,7 +3,7 @@ gradle.projectsLoaded {
         tasks.register('labClasspath') {
             dependsOn 'classes'
             doLast {
-                def lab = file('experiments/mysql-s3-consistency')
+                def lab = file(findProperty('labDir') ?: 'experiments/mysql-s3-consistency')
                 sync {
                     from sourceSets.main.output
                     into new File(lab, '.app')

@@ -28,6 +28,8 @@ public class S3FileStorageAdapter implements FileStoragePort {
                 .key(storageKey)
                 .contentType(contentType)
                 .contentLength((long) content.length)
+                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(5))
+                        .apiCallAttemptTimeout(Duration.ofSeconds(2)))
                 .build();
         s3Client.putObject(request, RequestBody.fromBytes(content));
     }

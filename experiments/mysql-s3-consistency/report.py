@@ -35,16 +35,27 @@ def report(out):
             values=[r['meters'] for r in valid if name+'.count' in r['meters']]
             count=sum(v[name+'.count'] for v in values)
             return round(sum(v[name+'.ms'] for v in values)/count,2) if count else 'N/A'
+        def writes(key):
+            return sum(r['db_writes'][key] for r in valid) if valid and all(key in r.get('db_writes',{}) for r in valid) else 'N/A'
+        def counter(key):
+            return sum(r['meters'].get(key+'.count',0) for r in valid) if valid and all(r['meters'] for r in valid) else 'N/A'
         table.append(dict(mode=mode,scenario=sid,runs=len(group),passed=len(passed),errors=len(group)-len(valid),
                           recovered_pct=round(100*len(passed)/len(group),2) if sid in [f'S{i:02}' for i in range(1,8)] else 'N/A',
                           recovery_ms=mean('recovery_ms'),completion_ms=mean('elapsed_ms'),
                           initial_orphans=total('initial_orphans'),orphans=total('orphans'),
                           missing=total('missing'),lost=total('lost'),duplicates=total('duplicates'),
                           pending=total('pending'),recovery_passes=total('retries'),
+                          upload_successes=total('upload_successes'),
+                          sdk_retries=sum(e['sdk_attempt']>1 for e in operations) if operations and all(
+                              e.get('sdk_attempt') is not None for e in operations) else 'N/A',
                           failed_requests=total('failed_requests'),read_errors=total('read_errors'),
                           failed_jobs=total('failed_jobs'),recovered_jobs=total('recovered_jobs'),
                           repeated_puts=total('sdk_repeated_puts'),threads_peak=peak('tomcat.threads.busy'),
                           upload_p50=percentile(times,.5),upload_p95=percentile(times,.95),upload_p99=percentile(times,.99),
+                          read_p50=percentile(reads,.5),read_p99=percentile(reads,.99),
+                          pool_timeouts=counter('hikaricp.connections.timeout'),
+                          recovery_retries=counter('pabom.upload.recovery.retries'),
+                          **{k:writes(k) for k in ('innodb_rows_inserted','innodb_rows_updated','innodb_rows_deleted')},
                           read_p95=percentile(reads,.95),http_s=round(1000*len(requests)/total('request_window_ms'),2) if valid and total('request_window_ms')!='N/A' else 'N/A',
                           tx_ms=duration('lab.tx'),connection_ms=duration('hikaricp.connections.usage'),
                           pending_peak=peak('hikaricp.connections.pending'),active_peak=peak('hikaricp.connections.active'),

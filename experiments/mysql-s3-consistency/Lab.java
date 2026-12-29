@@ -48,7 +48,7 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
         "com.pabom.backend.record.infrastructure.persistence"})
 @Import({FilePersistenceAdapter.class, UserPersistenceAdapter.class, FileUploadService.class,
         PhotoUsageService.class, SharedPhotoService.class, FileCleanupService.class, FileCleanupScheduler.class,
-        Lab.Api.class})
+        Lab.Api.class, Lab.Production.class})
 public class Lab {
     static final String BUCKET = "pabom-lab";
     static final String MODE = System.getProperty("lab.mode");
@@ -63,7 +63,7 @@ public class Lab {
 
     public static void main(String[] args) {
         int port = Integer.parseInt(System.getProperty("lab.mysql"));
-        String url = "jdbc:mysql://127.0.0.1:" + port + "/pabom_lab?connectTimeout=3000&socketTimeout=12000&allowPublicKeyRetrieval=true&useSSL=false";
+        String url = "jdbc:mysql://127.0.0.1:" + port + "/pabom_lab" + (MODE.equals("D") ? "_d" : "") + "?connectTimeout=3000&socketTimeout=12000&allowPublicKeyRetrieval=true&useSSL=false";
         var context = SpringApplication.run(Lab.class, "--spring.config.location=optional:classpath:/lab-only.yml",
                 "--server.address=127.0.0.1", "--server.port=0", "--server.tomcat.threads.max=48",
                 "--spring.datasource.url="+url, "--spring.datasource.username=lab", "--spring.datasource.password=lab",
@@ -74,7 +74,23 @@ public class Lab {
         System.out.println("LAB_PORT " + context.getEnvironment().getProperty("local.server.port"));
     }
 
-    @Bean Clock clock() { return Clock.systemUTC(); }
+    static final java.util.concurrent.atomic.AtomicLong offset = new java.util.concurrent.atomic.AtomicLong();
+
+    static class Production implements ImportSelector {
+        public String[] selectImports(org.springframework.core.type.AnnotationMetadata metadata) {
+            return MODE.equals("D")
+                    ? new String[]{"com.pabom.backend.file.application.service.UploadRecoveryService"}
+                    : new String[0];
+        }
+    }
+
+    @Bean Clock clock() {
+        return new Clock() {
+            public ZoneId getZone() { return ZoneOffset.UTC; }
+            public Clock withZone(ZoneId zone) { return Clock.offset(Clock.system(zone), Duration.ofSeconds(offset.get())); }
+            public Instant instant() { return Instant.now().plusSeconds(offset.get()); }
+        };
+    }
 
     @Bean S3Client client() {
         return S3Client.builder().endpointOverride(ENDPOINT).credentialsProvider(KEYS).region(Region.US_EAST_1)
@@ -91,6 +107,9 @@ public class Lab {
         var adapter = new S3FileStorageAdapter(client, signer, new S3Properties("us-east-1", BUCKET, 600));
         return new FileStoragePort() {
             public void upload(String key, String type, byte[] content) {
+                if (MODE.equals("D") && TransactionSynchronizationManager.isActualTransactionActive())
+                    throw new IllegalStateException("PUT in transaction");
+                if ("reserved".equals(fault.get())) Runtime.getRuntime().halt(73);
                 adapter.upload(key, type, content);
                 if ("kill".equals(fault.get())) Runtime.getRuntime().halt(73);
                 if ("pause".equals(fault.get())) {
@@ -164,6 +183,8 @@ public class Lab {
         @PostMapping("/reset")
         long reset() {
             failDelete=false;
+            offset.set(0);
+            if (MODE.equals("D")) db.update("delete from pending_uploads");
             paused=false;
             pause=new CountDownLatch(1);
             for (var key : objects()) storage.delete(key);
@@ -183,8 +204,11 @@ public class Lab {
             gate.readLock().lock();
             fault.set(inject);
             try {
-                if (!MODE.equals("B")) return uploads.upload(new UploadFileCommand(owner, FilePurpose.PET_PHOTO,
-                        "image/png", PNG)).id();
+                if (!MODE.equals("B")) {
+                    long id = uploads.upload(new UploadFileCommand(owner, FilePurpose.PET_PHOTO, "image/png", PNG)).id();
+                    if ("committed".equals(inject)) Runtime.getRuntime().halt(73);
+                    return id;
+                }
                 String key = "files/"+owner+"/pet_photo/"+UUID.randomUUID()+".png";
                 tx.executeWithoutResult(t -> {
                     validate(owner);
@@ -234,8 +258,19 @@ public class Lab {
             }
         }
 
+        @PostMapping("/advance")
+        void advance(@RequestParam long seconds) {
+            if (!MODE.equals("D")) throw new IllegalStateException();
+            offset.addAndGet(seconds);
+        }
+
         @PostMapping("/recover")
         int recover() {
+            if (MODE.equals("D")) {
+                scheduler.recoverUploads();
+                scheduler.cleanUpFiles();
+                return 0;
+            }
             if (!gate.writeLock().tryLock()) return -1;
             try {
                 scheduler.cleanUpFiles();
@@ -315,7 +350,9 @@ public class Lab {
         @GetMapping("/snapshot")
         Map<String,Object> snapshot() {
             return Map.of("objects",objects(),"files",db.queryForList("select id,coalesce(physical_storage_key,storage_key) as obj,status,cleanup_retry_at from files"),
-                    "jobs",db.queryForList("select k,state,file_id from lab_jobs"),
+                    "jobs",db.queryForList(MODE.equals("D")
+                            ? "select storage_key as k, 'PENDING' as state, attempts, recheck from pending_uploads"
+                            : "select k,state,file_id from lab_jobs"),
                     "pets",db.queryForList("select photo_file_id from pets"),
                     "paused",paused,"mysql",db.queryForObject("select version()",String.class));
         }
@@ -341,6 +378,14 @@ public class Lab {
             } finally { gate.writeLock().unlock(); }
         }
 
+        @GetMapping("/writes")
+        Map<String,Long> writes() {
+            Map<String,Long> result = new HashMap<>();
+            db.query("SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_rows_inserted','Innodb_rows_updated','Innodb_rows_deleted')",
+                    rs -> { result.put(rs.getString(1).toLowerCase(Locale.ROOT), rs.getLong(2)); });
+            return result;
+        }
+
         @GetMapping("/meters")
         Map<String,Number> meters() {
             var map=new HashMap<String,Number>();
@@ -348,6 +393,10 @@ public class Lab {
                     "process.cpu.usage","jvm.memory.used","tomcat.threads.busy")) {
                 var values=metrics.find(name).gauges();
                 if (!values.isEmpty()) map.put(name,values.stream().mapToDouble(g -> g.value()).sum());
+            }
+            for (String name : List.of("hikaricp.connections.timeout", "pabom.upload.recovery.retries")) {
+                var counter = metrics.find(name).counter();
+                if (counter != null) map.put(name+".count", counter.count());
             }
             for (String name : List.of("hikaricp.connections.usage","lab.tx")) {
                 var timer=metrics.find(name).timer();
